@@ -158,11 +158,11 @@ test('PNG upload button applies the response polygons and exposes JSON link', as
 test('web camera fields are captured with PNG and successful registration is shown', async () => {
     const f = mapUploadFixture();
     for (const [key, value] of Object.entries({x: '53', y: '151.7', z: '111.5'})) f.input(key).value = value;
-    f.report.camera_position = {status: 'saved', camera_position_cm: [53, 151.7, 111.5], marker_height_cm: 10.5};
+    f.report.camera_position = {status: 'saved', camera_position_cm: [53, 151.7, 111.5], marker_height_cm: 12};
     f.report.files.camera_position = '/captures/latest/world/camera_position.json';
     await f.button.listeners.click();
     assert.deepEqual(JSON.parse(f.requests[0].headers['X-Rover-Camera-Position']),
-        {camera_position_cm: [53, 151.7, 111.5], marker_height_cm: 10.5});
+        {camera_position_cm: [53, 151.7, 111.5], marker_height_cm: 12});
     assert.match(f.status.textContent, /카메라 좌표 등록 완료/);
     assert.ok(f.elements.some(e => e.tag === 'a' && e.href === f.report.files.camera_position));
     assert.equal(f.input('x').disabled, false);
@@ -170,7 +170,7 @@ test('web camera fields are captured with PNG and successful registration is sho
 
 for (const [name, values] of Object.entries({
     partial: {x: '53', y: '', z: '111.5'}, nonfinite: {x: 'NaN', y: '151.7', z: '111.5'},
-    lowCamera: {x: '53', y: '151.7', z: '10.5'}, negativeHeight: {x: '53', y: '151.7', z: '111.5', height: '-1'},
+    lowCamera: {x: '53', y: '151.7', z: '12'}, negativeHeight: {x: '53', y: '151.7', z: '111.5', height: '-1'},
 })) {
     test(`invalid camera fields ${name} stop before PNG upload`, async () => {
         const f = mapUploadFixture();

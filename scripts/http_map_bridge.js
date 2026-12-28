@@ -14,7 +14,7 @@
     const inputs = {};
     for (const [key, caption, placeholder, value] of [
         ['x', '렌즈 X', '예: 53', ''], ['y', '렌즈 Y', '예: 151.7', ''],
-        ['z', '렌즈 높이 Z', '예: 111.5', ''], ['height', '마커 높이', '10.5', '10.5'],
+        ['z', '렌즈 높이 Z', '예: 111.5', ''], ['height', '마커 높이', '12', '12'],
     ]) {
         const label = document.createElement('label');
         label.textContent = caption + ' ';

@@ -222,6 +222,20 @@ class ParkingIdsTest(unittest.TestCase):
         self.assertEqual(building["bbox"], [30, 40, 60, 50])
         self.assertEqual(entrance["bbox"], [130, 40, 60, 50])
 
+    def test_dark_region_retry_recovers_high_saturation_at_low_brightness(self):
+        hsv = np.full((300, 400, 3), (20, 50, 105), dtype=np.uint8)
+        hsv[40:100, 30:110] = (15, 215, 27)
+        hsv[40:100, 65:75] = (0, 0, 210)
+        hsv[40:100, 110:140] = (15, 215, 75)
+        image = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+        labels = [{"id": "building_b", "hint": [70, 70]}]
+
+        _, _, initial, _ = semantic_mapper.detect_regions(image, map_id=REAL_MAP_ID)
+        self.assertFalse(semantic_mapper.matching_region_indices(initial, labels[0]["hint"]))
+        recovered = semantic_mapper.recover_dark_regions(image, initial, labels)
+        building, = semantic_mapper.assign_dark_facilities(recovered, labels)
+        self.assertEqual(building["bbox"], [30, 40, 80, 60])
+
     def test_dark_region_retry_fills_large_text_gap_only_for_missing_gate(self):
         image = np.full((300, 400, 3), 255, dtype=np.uint8)
         image[110:, 200:] = 105

@@ -43,6 +43,8 @@ REAL_DARK_MIN_FILL_RATIO = 0.5
 # 어두운 나무 바닥과 검은 시설이 연결된 사진에서는 50까지 단계적으로 분리한다.
 # OCR ID·힌트의 유일 매핑 검사는 그대로 유지한다.
 REAL_DARK_RETRY_VALUE_LIMITS = (110, 100, 90, 80, 70, 60, 50)
+# 어두운 검은 면이 색조를 띠어 채도 기준을 벗어나면 저휘도 픽셀로만 재검출한다.
+REAL_DARK_COLOR_CAST_VALUE_LIMIT = 50
 REGION_MAX_IMAGE_RATIO = 0.08
 REGION_BORDER_MARGIN = 1
 REGION_MIN_SIDE = 20

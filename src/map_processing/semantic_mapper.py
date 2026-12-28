@@ -16,6 +16,7 @@ from .map_config import (
     LOW_LIGHT_NORMAL_REGION,
     OCR_LABEL_SCHEME,
     REAL_ACCESSIBLE_REGION,
+    REAL_DARK_COLOR_CAST_VALUE_LIMIT,
     REAL_DARK_MIN_FILL_RATIO,
     REAL_DARK_OPEN_KERNEL_SIZE,
     REAL_DARK_RETRY_VALUE_LIMITS,
@@ -274,6 +275,8 @@ def recover_dark_regions(image, regions, label_specs):
             for closing in ((17, 17), (21, 21))
             for limit in REAL_DARK_RETRY_VALUE_LIMITS
         ),
+        {"closing": (13, 13), "threshold": LOW_LIGHT_BUILDING_REGION,
+         "value_limit": REAL_DARK_COLOR_CAST_VALUE_LIMIT},
     )
     for settings in retries:
         # 이음새를 끊거나 밝은 글자로 갈라진 어두운 영역을 메운다.

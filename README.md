@@ -41,6 +41,12 @@ py -m venv .venv
 .\.venv\Scripts\python.exe -B -X utf8 -m scripts.http_map_server --port 8001 --camera-index 1 --marker-layout assets/maps/parking_map_real_markers.json
 ```
 
+`DICT_4X4_50`의 ID 6 마커를 마커 오른쪽 축에서 시계 방향 90°가 로버 전방이 되도록 부착했다면 아래 명령을 실행합니다. 주행기는 시작할 때 웹 서버에 설정된 마커 ID를 읽습니다.
+
+```powershell
+.\.venv\Scripts\python.exe -B -X utf8 -m scripts.http_map_server --port 8001 --camera-index 1 --marker-layout assets/maps/parking_map_real_markers.json --rover-marker-id 6 --marker-front-offset-deg 90
+```
+
 3. **웹에서 지도와 목적지 준비.** [ParkingHaeven](http://localhost:8001)을 열고 카메라 시작 → 현재 렌즈 위치·마커 높이 입력 → 로버를 치운 빈 지도 PNG 전송·맵 생성 → cm 보정 검증 → 주차칸 경계 확인·저장 → 감시 모드 순서로 진행합니다. 마커가 보이는 로버를 놓고 원하는 빈칸을 직접 선택한 뒤 **테스트 시작**을 누릅니다. 실행마다 현재 테스트의 `parking_space_id`를 읽으므로 특정 주차칸을 코드에 고정하지 않습니다.
 4. **두 번째 PowerShell에서 보드 주소 입력 및 사전 검사.** 실측 윤거는 좌우 바퀴 중심 간 거리 15cm입니다. 아래 사전 검사는 보드에 연결하거나 모터 명령을 보내지 않습니다.
 
@@ -72,6 +78,12 @@ $roverHost = Read-Host '보드의 핫스팟 IP 주소'
 | 웹 성공과 모터 종료가 다름 | 웹의 픽셀 도착 시험과 PC의 2cm 도착 판정은 별개입니다. PC 터미널의 모터 주행 완료를 확인합니다. |
 
 최종 웹 주행은 로버를 마커 중심 한 점으로 취급하며 차체 외곽·회전 궤적 충돌을 검사하지 않습니다. ToF도 최종 앱에서 비활성화되어 있습니다. 사용자 실물 정상 동작 보고와 자동 시험의 범위·남은 한계는 [로드맵](docs/ROADMAP.md)에 구분했습니다.
+
+## 자연어로 주차 조건 선택
+
+저장소 루트 `.env`의 `MINDLOGIC_API_KEY`에 베이즈 키를 설정합니다. `MINDLOGIC_MODEL` 기본값은 `gpt-6.1-terra`, `MINDLOGIC_BASE_URL` 기본값은 `https://factchat-cloud.mindlogic.ai/v1/gateway`입니다. `.env`는 Git에서 제외합니다.
+
+지도를 생성하고 감시 모드를 켠 뒤 **로버 도착 판정 테스트**에서 “A 건물 가까운 일반석에 주차해 줘” 또는 “P2에 주차해 줘”를 입력합니다. **조건 해석 → 결과 확인 → 조건 적용 → 테스트 시작** 순서로 진행합니다. 장애인석이면 유형을 확인하는 적용 버튼이 표시됩니다. 현재 지원 범위는 조건 목록의 5개 케이스와 P1~P6 직접 지정입니다. API 연결에 실패하면 기존 드롭다운에서 조건을 직접 선택할 수 있습니다.
 
 ## 개발자 검증
 
@@ -235,7 +247,7 @@ HTTP 서버에서 차량 박스와 점유 판정은 **차량 신뢰도 70% 이�
 
 ### 웹에서 카메라 좌표 등록과 맵 생성
 
-위와 같이 `--marker-layout`을 지정한 서버를 실행하고 웹을 Ctrl+F5로 새로고침합니다. 지도 생성 패널의 **높이 보정용 카메라 좌표 (cm)**에 렌즈 X·Y·높이 Z와 마커 높이를 입력하세요. 현재 측정 예시는 `[53, 151.7, 111.5]cm`와 마커 높이 10.5cm이며 실제 구도에 맞춰 입력합니다. X·Y는 렌즈 바로 아래 점의 전지 좌표, Z는 전지 표면부터 렌즈까지 수직 높이입니다.
+위와 같이 `--marker-layout`을 지정한 서버를 실행하고 웹을 Ctrl+F5로 새로고침합니다. 지도 생성 패널의 **높이 보정용 카메라 좌표 (cm)**에 렌즈 X·Y·높이 Z와 마커 높이를 입력하세요. 마커 높이 기본값은 현재 로버의 실측값 12cm입니다. X·Y는 렌즈 바로 아래 점의 전지 좌표, Z는 전지 표면부터 렌즈까지 수직 높이입니다.
 
 웹캠을 시작하고 로버를 치운 뒤 **현재 화면 PNG 전송 · 맵 생성**을 누릅니다. **cm 보정 검증 통과**와 **카메라 좌표 등록 완료**를 모두 확인하세요. 서버가 이번 캡처·카메라 세션·보정에 묶인 `world/camera_position.json`을 생성하므로, 이후 위치 표시는 숫자 입력 없이 실행합니다.
 
@@ -335,12 +347,12 @@ $python = ".\.venv\Scripts\python.exe"
 | --- | --- |
 | 카메라 X·Y | 렌즈 중심에서 전지 평면으로 수직으로 내린 점의 좌표. 전지 왼쪽 위가 원점, 오른쪽 +X·아래쪽 +Y입니다. 영상 중앙이 바라보는 점과 다릅니다. 전지 밖도 가능하며 왼쪽·위쪽은 음수입니다. |
 | 카메라 Z | 전지 표면에서 렌즈 중심까지의 수직 높이. 렌즈에서 전지까지의 비스듬한 거리가 아닙니다. 마커 높이보다 커야 합니다. |
-| 마커 높이 | 전지 표면에서 로버 상단 마커 면 중심까지의 수직 높이. 현재 실측 기본값 10.5cm입니다. |
+| 마커 높이 | 전지 표면에서 로버 상단 마커 면 중심까지의 수직 높이. 현재 실측 기본값 12cm입니다. |
 | 중심 오프셋 | 마커 중심에서 구동 바퀴 축 중간점까지 로버 전방·오른쪽 거리. 현재 기본값은 `[0, 0]cm`입니다. |
 
 추나 수직 기준을 사용해 렌즈 바로 아래 점을 찾고 X·Y를 재세요. 카메라 배치가 바뀌면 X·Y·Z를 다시 측정하고 현재 구도로 지도를 다시 생성합니다. 카메라 각도나 마커 한 변 길이는 이 방식의 입력값이 아닙니다. 마커는 전지와 평행하게 고정하고 마커의 +x가 로버 전방을 향하는지 확인하세요.
 
-렌즈 실측값은 [웹에서 맵 생성과 함께 등록](#웹에서-카메라-좌표-등록과-맵-생성)하거나 아래 CLI로 입력합니다. 사용자 측정 기록은 `[53, 151.7, 111.5]cm`, 마커 높이 10.5cm이며 구도가 바뀌면 다시 측정합니다. `data/http_map_captures/latest/world/camera_position.json`에 현재 캡처·카메라 세션·보정 해시와 함께 저장합니다. 같은 지도에서는 아래 명령만으로 높이 보정된 위치를 확인합니다. 이 파일은 로컬 실행 설정이며 Git 추적 대상이 아닙니다.
+렌즈 실측값은 [웹에서 맵 생성과 함께 등록](#웹에서-카메라-좌표-등록과-맵-생성)하거나 아래 CLI로 입력합니다. 카메라 구도가 바뀌면 렌즈 위치를 다시 측정합니다. `data/http_map_captures/latest/world/camera_position.json`에 현재 캡처·카메라 세션·보정 해시와 함께 저장합니다. 같은 지도에서는 아래 명령만으로 높이 보정된 위치를 확인합니다. 이 파일은 로컬 실행 설정이며 Git 추적 대상이 아닙니다.
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -m src.rover_control.pose_sender --preview-only
@@ -356,7 +368,7 @@ $python = ".\.venv\Scripts\python.exe"
 $cx = [double](Read-Host '렌즈 바로 아래 점의 X 좌표(cm)')
 $cy = [double](Read-Host '렌즈 바로 아래 점의 Y 좌표(cm)')
 $cz = [double](Read-Host '전지 표면부터 렌즈까지 수직 높이(cm)')
-.\.venv\Scripts\python.exe -X utf8 -m src.rover_control.pose_sender --preview-only --camera-position-cm $cx $cy $cz --marker-height-cm 10.5 --center-offset-cm 0 0
+.\.venv\Scripts\python.exe -X utf8 -m src.rover_control.pose_sender --preview-only --camera-position-cm $cx $cy $cz --marker-height-cm 12 --center-offset-cm 0 0
 ```
 
 시작 메시지의 `높이 보정 적용`, 카메라 좌표와 마커 높이를 확인합니다. 코드가 실측값을 추정하거나 기존 한 점의 오차를 상수로 더하지 않습니다. 저장된 값과 명시적 카메라 입력이 모두 없으면 실행을 중단합니다. 높이 미보정 진단은 명시적으로 선택해야 하며 `--preview-only`에서만 허용합니다. 바닥에 놓은 마커 자체의 좌표를 확인할 때는 중심 오프셋도 0으로 둡니다.

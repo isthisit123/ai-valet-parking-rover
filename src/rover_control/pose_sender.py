@@ -22,6 +22,9 @@ from .drive import encode
 from .tracking import CONTROL_PERIOD_S, POSE_MAX_AGE_S, number
 
 
+DEFAULT_MARKER_HEIGHT_CM = 12.0
+
+
 class PoseUnavailable(ValueError):
     """관측 미수신·미검출·만료로 현재 위치가 없는 상태. 구조·지도 오류와 구별한다."""
 
@@ -56,7 +59,7 @@ def save_camera_position(converter):
 
 class CapturePose:
     def __init__(self, folder, *, marker_id=7, center_offset_cm=(0.0, 0.0),
-                 camera_position_cm=None, marker_height_cm=10.5):
+                 camera_position_cm=None, marker_height_cm=DEFAULT_MARKER_HEIGHT_CM):
         self.folder = Path(folder)
         self.marker_id = marker_id
         self.offset = tuple(number(value) for value in center_offset_cm)
@@ -270,7 +273,7 @@ def main():
     camera.add_argument("--floor-projection-only", action="store_true",
                         help="높이 미보정 바닥 투영 진단(--preview-only 필수)")
     parser.add_argument("--marker-height-cm", type=float,
-                        help="전지 표면에서 마커 면 중심까지 수직 높이(cm), 저장값 또는 기본 10.5")
+                        help=f"전지 표면에서 마커 면 중심까지 수직 높이(cm), 저장값 또는 기본 {DEFAULT_MARKER_HEIGHT_CM:g}")
     args = parser.parse_args()
     try:
         url = urlsplit(args.server_url)
@@ -287,8 +290,10 @@ def main():
             position = settings["camera_position_cm"]
             if height is None:
                 height = settings["marker_height_cm"]
+        if height is None:
+            height = DEFAULT_MARKER_HEIGHT_CM
         converter = CapturePose(args.capture_dir, marker_id=args.marker_id, center_offset_cm=args.center_offset_cm,
-                                camera_position_cm=position, marker_height_cm=10.5 if height is None else height)
+                                camera_position_cm=position, marker_height_cm=height)
         if settings is not None and (
                 settings["capture_report_sha256"] != sha256(converter.report_bytes).hexdigest()
                 or settings["calibration_sha256"] != sha256(converter.calibration_bytes).hexdigest()):

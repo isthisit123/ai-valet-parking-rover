@@ -236,7 +236,9 @@ class WebDriveTests(unittest.TestCase):
         web_state, calls, errors = state(), [], []
         class Handler(BaseHTTPRequestHandler):
             def do_GET(handler):
-                if handler.path == '/api/rover-pose':
+                if handler.path == '/api/aruco-config':
+                    data = {'marker_id': 7}
+                elif handler.path == '/api/rover-pose':
                     data = {'arrival_test': deepcopy(web_state), 'received_monotonic_s': time.monotonic(),
                             'x_cm': 20, 'y_cm': 20, 'heading_deg': 90}
                 else:

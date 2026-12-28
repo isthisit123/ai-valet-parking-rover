@@ -163,6 +163,72 @@ class LiveParkingTest(unittest.TestCase):
         state = self.arrival.observe(self.pose())
         self.assertEqual(state['parking_space_id'], 'space_5')
 
+    def test_natural_language_keeps_confirmed_slot_and_reapplies_rank_on_occupancy(self):
+        self.confirm(space_4='occupied')
+        condition = {'parking_type': 'normal', 'preferences': ['building_b', 'exit'],
+                     'excluded_space_ids': ['space_1'], 'rank': 2, 'rank_scope': 'free'}
+        capture_id = self.report['capture_id']
+        self.arrival.start(None, capture_id=capture_id, parking_condition=condition,
+                           expected_parking_space_id='space_2')
+        self.arrival.observe(self.pose())
+        revision = self.arrival.current()['route_revision']
+
+        self.confirm()
+        state = self.arrival.observe(self.pose(x=60))
+        self.assertEqual(self.parking.plan(None, parking_condition=condition)['parking_space_id'], 'space_5')
+        self.assertEqual(state['parking_space_id'], 'space_2')
+        self.assertEqual(state['route_revision'], revision)
+
+        self.clock += 0.1
+        self.send(space_2='unknown')
+        state = self.arrival.current()
+        self.assertEqual(state['status'], 'blocked')
+        self.assertEqual(state['parking_space_id'], 'space_2')
+        self.assertEqual(state['waypoints'], [])
+        self.assertFalse(state['guidance_available'])
+
+        self.confirm()
+        state = self.arrival.observe(self.pose(x=180))
+        self.assertEqual(state['parking_space_id'], 'space_2')
+        self.assertTrue(state['guidance_available'])
+        self.assertEqual(state['target_changes'], [])
+
+        self.clock += 0.1
+        self.send(space_2='occupied')
+        state = self.arrival.observe(self.pose(x=181))
+        self.assertEqual(state['parking_space_id'], 'space_5')
+        self.assertEqual(state['route_start_px'], [180, 150])
+        self.assertEqual(state['parking_condition'], condition)
+        self.assertEqual(state['target_changes'][-1]['from'], 'space_2')
+
+        self.clock += 0.1
+        self.send(space_2='occupied', space_5='occupied')
+        state = self.arrival.current()
+        self.assertEqual(state['status'], 'blocked')
+        self.assertIn('2번째 후보가 없습니다', state['reason'])
+
+    def test_absolute_rank_checks_occupancy_after_ranking(self):
+        self.confirm(space_5='occupied')
+        condition = {'parking_type': 'normal', 'preferences': ['building_b'],
+                     'excluded_space_ids': [], 'rank': 2, 'rank_scope': 'free'}
+        capture_id = self.report['capture_id']
+        preview = self.parking.preview_condition(condition, capture_id=capture_id)
+        self.assertEqual(preview['parking_space_id'], 'space_2')
+        preview = self.parking.preview_condition({**condition, 'rank_scope': 'all'}, capture_id=capture_id)
+        self.assertFalse(preview['available'])
+        self.assertIn('전체 순위 2번째', preview['message'])
+
+    def test_secondary_preference_breaks_primary_distance_ties(self):
+        _, semantic, _, _ = self.parking._context()
+        # P1·P2의 A 건물 거리는 동일하며 출구까지는 P2가 가깝다.
+        next(r for r in semantic['regions'] if r['id'] == 'building_a')['bbox'] = [80, 40, 60, 30]
+        self.confirm()
+        condition = {'parking_type': 'normal', 'preferences': ['building_a'],
+                     'excluded_space_ids': [], 'rank': 1, 'rank_scope': 'free'}
+        self.assertEqual(self.parking.plan(None, parking_condition=condition)['parking_space_id'], 'space_1')
+        with_exit = {**condition, 'preferences': ['building_a', 'exit']}
+        self.assertEqual(self.parking.plan(None, parking_condition=with_exit)['parking_space_id'], 'space_2')
+
     def test_stale_observation_blocks_and_one_new_frame_does_not_restore_free(self):
         self.confirm()
         self.start()

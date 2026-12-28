@@ -114,7 +114,8 @@ class ArrivalTest:
             return {"ready": False, "error": str(error), "cases": []}
 
     def start(self, case_id, *, capture_id, radius_px=15, hold_seconds=2.0,
-              parking_space_id=None, auto_retarget=True, arrival_area_ratio=0.5):
+              parking_condition=None, parking_space_id=None, expected_parking_space_id=None,
+              auto_retarget=True, arrival_area_ratio=0.5):
         if type(radius_px) not in (int, float) or not isfinite(radius_px) or not 3 <= radius_px <= 100:
             raise ValueError("도착 반경은 지도 기준 3~100px이어야 합니다.")
         if type(hold_seconds) not in (int, float) or not isfinite(hold_seconds) or not 0.5 <= hold_seconds <= 5:
@@ -129,19 +130,26 @@ class ArrivalTest:
                 raise ValueError("지도가 갱신됐습니다. 테스트 목록을 다시 불러오세요.")
             with self.map_lock:
                 converter, settings_bytes = self._load_position_converter(self.map_root / "latest")
-            matches = [case for case in catalog["cases"] if case["case_id"] == case_id]
-            if len(matches) != 1:
-                raise ValueError("생성된 5개 테스트케이스 중 하나를 선택하세요.")
+            if parking_condition is None:
+                selection = next((case for case in catalog["cases"] if case["case_id"] == case_id), None)
+                if selection is None:
+                    raise ValueError("생성된 5개 테스트케이스 중 하나를 선택하세요.")
+            else:
+                if self.parking is None:
+                    raise ValueError("자연어 주차 조건에는 현재 지도의 점유 연결이 필요합니다.")
+                selection = {}
             if self.parking is not None:
-                plan = self.parking.plan(case_id, parking_space_id=parking_space_id, arrival_area_ratio=arrival_area_ratio)
-                if plan["capture_id"] != capture_id:
-                    raise ValueError("지도가 갱신됐습니다. 테스트 목록을 다시 불러오세요.")
-                matches[0].update(plan)
+                plan = self.parking.plan(case_id, parking_condition=parking_condition, capture_id=capture_id,
+                                         parking_space_id=parking_space_id, arrival_area_ratio=arrival_area_ratio,
+                                         confirmed_space_id=(expected_parking_space_id if parking_condition is not None else None))
+                if expected_parking_space_id is not None and expected_parking_space_id != plan['parking_space_id']:
+                    raise ValueError("빈칸 상태가 바뀌어 후보가 달라졌습니다. 새 후보를 확인하세요.")
+                selection.update(plan)
                 radius_px = plan["arrival_region"]["radius_px"]
             self.state = {"status": "waiting_for_tracking", "planning_mode": "image_pixel_test",
                           "coordinate_frame": "map_image", "unit": "pixel",
                           "position_reference": "marker_center_on_rover_top", "target_reference": "parking_road_node",
-                          "motor_commands": False, **matches[0], "capture_id": capture_id,
+                          "motor_commands": False, **selection, "capture_id": capture_id,
                           "map_id": catalog["map_id"], "map_image_sha256": catalog["map_image_sha256"],
                           "id_assignment_revision": catalog["id_assignment_revision"],
                           "image_size_px": catalog["image_size_px"], "camera_source": catalog["camera_source"],
@@ -342,11 +350,21 @@ class ArrivalTest:
                 return
             self.parking_signature = signature
             requested = self.state.get("requested_parking_space_id")
-            if self.state.get("arrival_committed") or requested is None and not self.state["auto_retarget"]:
-                requested = self.state["parking_space_id"]
-            plan = self.parking.plan(self.state["case_id"], parking_space_id=requested, position=position, now=now,
-                                     arrival_area_ratio=self.state["arrival_area_ratio"])
             previous = self.state["parking_space_id"]
+            if self.state.get("arrival_committed") or requested is None and not self.state["auto_retarget"]:
+                requested = previous
+            condition = self.state.get('parking_condition')
+            case_id = self.state['case_id'] if condition is None else None
+            # 자연어로 확인한 목표는 점유가 확인될 때만 기존 조건으로 다시 선택한다.
+            keep_until_occupied = condition is not None and requested is None
+            if (keep_until_occupied and live['states'].get(previous) == 'free' and not pending
+                    and self.state['status'] != 'blocked'):
+                return
+            plan = self.parking.plan(case_id, parking_condition=condition, capture_id=self.state['capture_id'],
+                                     parking_space_id=requested, position=position, now=now,
+                                     confirmed_space_id=previous if keep_until_occupied else None,
+                                     retarget_if_occupied=keep_until_occupied,
+                                     arrival_area_ratio=self.state["arrival_area_ratio"])
             changed = plan["parking_space_id"] != previous
             previous_free = live["states"].get(previous) == "free"
             if changed and previous_free:

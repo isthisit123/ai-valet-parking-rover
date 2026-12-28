@@ -76,6 +76,9 @@ class Replay:
         if kind == 'stop':
             self.commands.append((kind, self.now, self.pending))
             self.pending, self.stopped = None, self.now
+        elif kind == 'arrived':
+            assert self.pending is None and self.commands[-1][0] == 'stop'
+            self.commands.append((kind, self.now, None))
         elif self.pending:
             if self.pending_kind == 'step':
                 self.model.run_job(self.pending)
@@ -201,7 +204,11 @@ class PointDriveTests(unittest.TestCase):
                             drive()
                         self.assertEqual(sum(k == 'step' for k, _, _ in replay.commands), 1)
                 self.assertEqual([k for k, _, _ in replay.commands[:2]], ['step', 'stop'])
-                self.assertEqual(replay.commands[-1][0], 'stop')
+                if scenario == 'retarget':
+                    self.assertEqual([k for k, _, _ in replay.commands[-2:]], ['stop', 'arrived'])
+                else:
+                    self.assertEqual(replay.commands[-1][0], 'stop')
+                    self.assertFalse(any(k == 'arrived' for k, _, _ in replay.commands))
 
 
 class SavedCaptureTests(unittest.TestCase):
@@ -235,6 +242,8 @@ class SavedCaptureTests(unittest.TestCase):
         plans = []
         def record(bundle, roads, radius):
             path = make_plan(bundle, roads, radius)
+            if not plans:
+                replay.initial_points = tuple(path.points)
             replay.path = path
             plans.append(path)
             return path
@@ -288,13 +297,14 @@ class SavedCaptureTests(unittest.TestCase):
                 if space == self.state['parking_space_id']:
                     np.testing.assert_allclose(center_px, self.state['goal_px'], rtol=0, atol=1e-9)
                 replay = Replay(state, start)
-                actual, = self.run_cli(replay, True)
-                self.assertEqual(path.points, actual.points)
+                self.run_cli(replay, True)
+                # 주행 중 경로가 재계산될 수 있으므로 두 모드의 첫 계획을 비교한다.
+                self.assertEqual(tuple(path.points), replay.initial_points)
                 frames = [stamp for kind, stamp, _ in replay.commands if kind == 'step']
                 self.assertGreater(len(frames), 0)
                 self.assertEqual(frames, sorted(set(frames)))
                 self.assertLessEqual(math.dist((replay.model.x, replay.model.y), expected), 2)
-                self.assertEqual(replay.commands[-1][0], 'stop')
+                self.assertEqual([k for k, _, _ in replay.commands[-2:]], ['stop', 'arrived'])
 
     def test_large_disturbance_and_tracking_loss_resume_in_same_drive(self):
         replay = Replay(self.state, self.origin)
@@ -323,9 +333,12 @@ class SavedCaptureTests(unittest.TestCase):
 
     def test_arrival_on_first_frame_and_during_active_job(self):
         goal = self.roads.parking_center(self.state['parking_space_id'])
+        preview = Replay(self.state, goal)
+        self.run_cli(preview, False)
+        self.assertEqual(preview.commands, [])
         replay = Replay(self.state, goal, heading=-175)
         self.run_cli(replay, True)
-        self.assertEqual({k for k, _, _ in replay.commands}, {'stop'})
+        self.assertEqual([k for k, _, _ in replay.commands], ['stop', 'stop', 'arrived'])
         replay = Replay(self.state, self.origin)
         def enter_goal():
             replay.model.x, replay.model.y = goal[0], goal[1] + 1
@@ -333,5 +346,5 @@ class SavedCaptureTests(unittest.TestCase):
             replay.now += 0.08
         replay.on_step = enter_goal
         self.run_cli(replay, True)
-        self.assertEqual([k for k, _, _ in replay.commands], ['stop', 'step', 'stop'])
-        self.assertIsNotNone(replay.commands[-1][2])
+        self.assertEqual([k for k, _, _ in replay.commands], ['stop', 'step', 'stop', 'arrived'])
+        self.assertIsNotNone(replay.commands[-2][2])

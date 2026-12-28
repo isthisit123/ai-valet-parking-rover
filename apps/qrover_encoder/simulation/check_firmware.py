@@ -21,13 +21,14 @@ ARDUINO = r'''
 using std::min;
 using std::abs;
 constexpr double PI=3.14159265358979323846;
-constexpr int OUTPUT=1,INPUT=0,RISING=1;
+constexpr int OUTPUT=1,INPUT=0,RISING=1,HIGH=1,LOW=0;
 inline unsigned long mockNow=1000;
 inline unsigned long mockMicros=1000000;
 inline int outputs[32]={};
 inline unsigned long millis(){return mockNow;}
 inline unsigned long micros(){return mockMicros;}
 inline void analogWrite(int p,int v){outputs[p]=v;}
+inline void digitalWrite(int p,int v){outputs[p]=v;}
 inline void pinMode(int,int){}
 inline void analogWriteResolution(int){}
 inline void noInterrupts(){}
@@ -72,6 +73,16 @@ int leftPower(){return (outputs[LI1]-outputs[LI2])*LEFT_FORWARD_SIGN;}
 int rightPower(){return (outputs[RI1]-outputs[RI2])*RIGHT_FORWARD_SIGN;}
 int main(){
  setup();CHECK(tofBeginCalls==ROVER_TOF_ENABLED);CHECK(interruptCalls==2);
+ CHECK(outputs[BUZZER_PIN]==LOW);
+ reset();CHECK(roverArrived()==0&&braked()&&outputs[BUZZER_PIN]==HIGH);
+ mockNow+=119;updateArrivalBeep();CHECK(outputs[BUZZER_PIN]==HIGH);
+ mockNow+=1;updateArrivalBeep();CHECK(outputs[BUZZER_PIN]==LOW);
+ mockNow+=100;updateArrivalBeep();CHECK(outputs[BUZZER_PIN]==HIGH);
+ mockNow+=119;updateArrivalBeep();CHECK(outputs[BUZZER_PIN]==HIGH);
+ mockNow+=1;updateArrivalBeep();CHECK(outputs[BUZZER_PIN]==LOW&&!arrivalBeepActive);
+ reset();CHECK(roverStep(1,1)==1);CHECK(roverArrived()==-7&&outputs[BUZZER_PIN]==LOW);
+ roverStop();state=-5;CHECK(roverArrived()==-5&&outputs[BUZZER_PIN]==LOW);
+ reset();
  mockNow+=10;rangePoll();CHECK(tofReadCalls==ROVER_TOF_ENABLED);
  reset();CHECK(roverStep(1,5)==1);control();CHECK(leftPower()>0&&rightPower()>0);
  lc=rc=5;controlAt=0;control();CHECK(state==0&&braked());

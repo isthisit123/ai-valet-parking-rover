@@ -252,6 +252,11 @@ def brake(rover):
         raise RuntimeError('MCU 정지 응답을 확인할 수 없습니다.')
 
 
+def notify_arrival(rover):
+    if rover.request('arrived') != 0:
+        raise RuntimeError('MCU가 도착 알림 요청을 적용하지 못했습니다.')
+
+
 def drive_web(feed, rover, roads, bundle, path, width, identity, *, encoder_drive=False, log=print):
     """짧은 동작 사이에 새 관측을 받고, 동작 중에도 중단·도착을 감시한다."""
     expected = route_key(bundle['state'])
@@ -356,6 +361,7 @@ def drive_web(feed, rover, roads, bundle, path, width, identity, *, encoder_driv
             print(f'중단 후 제동 응답 확인 실패: {stop_error}', file=sys.stderr)
         raise
     brake(rover)
+    notify_arrival(rover)
     log(f'모터 주행 완료: 마커 중심이 목표 {path.radius:g}cm 이내, 제동 완료.', flush=True)
 
 
@@ -447,6 +453,7 @@ def main():
         if rover:
             if path.arrived(position(pose)):
                 brake(rover)
+                notify_arrival(rover)
                 print('모터 주행 완료: 첫 관측이 도착 반경 안에 있어 제동했습니다.')
             else:
                 drive_web(feed, rover, roads, bundle, path, width, converter.identity,

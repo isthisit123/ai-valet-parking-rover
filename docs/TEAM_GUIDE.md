@@ -23,7 +23,9 @@
 | `POST /api/camera/map-capture` | Python 카메라 원본에서 지도 생성 | 웹 UI의 PNG 전송·맵 생성 |
 | `POST /api/map-capture` | 브라우저·파일 원본 PNG의 지도 생성 | 별도 입력 경로 |
 
-`POST /api/parking-intent`는 `{ "text": "P2에 주차해 줘", "capture_id": "<현재 캡처 ID>" }`를 받습니다. 해석 성공 시 `status: matched`, `capture_id`, `case_id`, `parking_space_id`, `parking_type`을 반환합니다. 조건에 따른 자동 선택이면 `parking_space_id`는 `null`입니다. `clarify`와 `unsupported`는 선택값 없이 화면에서 안내합니다. 해석 중 지도가 바뀌면 재해석을 요구하고, 점유 여부는 기존 테스트 시작 API에서 확인합니다.
+`POST /api/parking-intent`는 `text`와 현재 `capture_id`를 받습니다. 해석 성공 시 `status: matched`, `capture_id`, `parking_condition`, `parking_space_id`, `preview`를 반환합니다. “P4를 빼고 B 건물에서 두 번째로 가까운 일반석”의 조건은 `{ "parking_type": "normal", "excluded_space_ids": ["space_4"], "preferences": ["building_b"], "rank": 2, "rank_scope": "free" }`입니다. `preferences`는 우선순위 배열이고, `rank_scope: all`은 유형과 제외 조건을 적용한 전체 칸에서 순위를 정한 뒤 점유를 확인합니다. 자동 선택에서는 `parking_space_id`가 `null`이고 현재 후보는 `preview.parking_space_id`에 들어갑니다. `clarify`와 `unsupported`는 화면에서 안내합니다.
+
+웹은 `GET /api/arrival-tests`에 `capture_id`와 JSON 문자열 `parking_condition`을 보내 후보를 갱신합니다. `parking_space_id`는 직접 지정, `confirmed_space_id`는 사용자가 적용한 후보입니다. 자연어 조건으로 시작할 때 `POST /api/arrival-test/start`에 `parking_condition`과 `expected_parking_space_id`를 보내고, 최신 상태에서 확인한 후보의 빈칸을 검증합니다. 주행 중 자동 변경을 켠 자연어 조건은 현재 목표가 점유된 경우에만 저장한 조건과 순위를 다시 적용합니다. 목표가 미확인 상태이면 경로 안내를 차단합니다. 수동 프리셋은 기존 `case_id`로 시작하며, 주행기는 실행 중 상태의 `parking_space_id`를 읽습니다. 기존 단일 `preference`와 `parking_type` 형식도 받을 수 있습니다.
 
 웹 주행기는 같은 PC의 localhost HTTP 서버만 허용합니다. 보드의 핫스팟 IP는 이 웹 API 주소가 아니라 TCP 모터 수신 앱의 주소입니다.
 

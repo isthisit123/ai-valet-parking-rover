@@ -16,7 +16,7 @@ from src.rover_control.arrival_geometry import arrival_circle
 from src.map_processing.map_identity import map_identity, require_map_identity
 from src.map_processing.map_reader import detect_road_mask, load_map_image
 from src.map_processing.occupancy import DEFAULT_OCCUPANCY_TTL, occupancy_states
-from src.map_processing.parking_selector import load_parking_map, select_parking_from_map
+from src.map_processing.parking_selector import load_parking_map, select_parking_from_map, validate_parking_condition
 from src.map_processing.path_visualizer import DEFAULT_ROUTE_CASES, connect_waypoints
 
 
@@ -131,19 +131,55 @@ class LiveParking:
                     "occupancy_scope": self.snapshot.get("occupancy_scope", "all_vehicles") if self.snapshot else "all_vehicles",
                     "rover_exclusion": deepcopy(self.snapshot.get("rover_exclusion")) if self.snapshot else None}
 
-    def plan(self, case_id, *, parking_space_id=None, position=None, now=None, wall_now=None, arrival_area_ratio=0.5):
+    def preview_condition(self, parking_condition, *, capture_id, parking_space_id=None, confirmed_space_id=None):
+        try:
+            return self.plan(None, parking_condition=parking_condition, capture_id=capture_id,
+                             parking_space_id=parking_space_id, confirmed_space_id=confirmed_space_id,
+                             retarget_if_occupied=True)
+        except (ValueError, OSError) as error:
+            return {'available': False, 'message': str(error)}
+
+    def plan(self, case_id, *, parking_condition=None, capture_id=None, parking_space_id=None,
+             confirmed_space_id=None, retarget_if_occupied=False, position=None, now=None, wall_now=None,
+             arrival_area_ratio=0.5):
         with self.lock:
             if type(arrival_area_ratio) not in (int, float) or not isfinite(arrival_area_ratio) or not 0.1 <= arrival_area_ratio <= 0.75:
                 raise ValueError("도착 영역은 주차칸 면적의 10~75%여야 합니다.")
-            if parking_space_id is not None and not isinstance(parking_space_id, str):
+            if any(value is not None and not isinstance(value, str) for value in (parking_space_id, confirmed_space_id)):
                 raise ValueError("주차칸 ID는 문자열이어야 합니다.")
             report, semantic, graph, road_mask = self._context()
+            rank_options = {}
+            if parking_condition is None:
+                case = next((c for c in DEFAULT_ROUTE_CASES if c[0] == case_id), None)
+                if case is None:
+                    raise ValueError("생성된 5개 테스트케이스 중 하나를 선택하세요.")
+                _, preference, parking_type = case
+            else:
+                if case_id is not None:
+                    raise ValueError("테스트케이스와 자연어 주차 조건 중 하나를 지정하세요.")
+                space_ids = {r['id'] for r in semantic['regions'] if r.get('type') in ('normal', 'accessible')}
+                condition = validate_parking_condition(parking_condition, space_ids)
+                preference, *secondary = condition['preferences'] or ['any']
+                parking_type = condition['parking_type']
+                rank_options = dict(secondary_preferences=tuple(secondary),
+                                    excluded_space_ids=tuple(sorted(condition['excluded_space_ids'])),
+                                    rank=condition['rank'], rank_scope=condition['rank_scope'])
+                case_id = f'intent_{preference}_{parking_type}'
+            if capture_id is not None and capture_id != report['capture_id']:
+                raise ValueError("지도가 갱신됐습니다. 주차 조건을 다시 확인하세요.")
             live = self.current(now=now, wall_now=wall_now)
-            case = next((c for c in DEFAULT_ROUTE_CASES if c[0] == case_id), None)
-            if case is None:
-                raise ValueError("생성된 5개 테스트케이스 중 하나를 선택하세요.")
+            if live['capture_id'] != report['capture_id']:
+                raise ValueError("지도가 갱신됐습니다. 주차 조건을 다시 확인하세요.")
             if not live["fresh"]:
                 raise ValueError("최신 점유 정보가 없습니다. 상단의 감시 모드와 연결 상태를 확인하세요.")
+            if confirmed_space_id is not None:
+                if parking_space_id is not None and parking_space_id != confirmed_space_id:
+                    raise ValueError("직접 지정한 주차칸과 확인한 후보가 다릅니다.")
+                if (parking_space_id is None and live['states'].get(confirmed_space_id) == 'occupied'):
+                    if not retarget_if_occupied:
+                        raise ValueError("확인한 주차칸이 점유되어 후보가 달라졌습니다. 새 후보를 확인하세요.")
+                else:
+                    parking_space_id = confirmed_space_id
             state_key = tuple(sorted(live["states"].items()))
             if self.cache_states != state_key:
                 self.plan_cache.clear()
@@ -151,24 +187,28 @@ class LiveParking:
             if position is not None and (len(position) != 2 or
                     not all(type(v) in (int, float) and isfinite(v) for v in position)):
                 raise ValueError("유효한 현재 로버 위치가 필요합니다.")
-            cache_key = (case_id, parking_space_id, tuple(position) if position is not None else None, arrival_area_ratio)
+            cache_key = (case_id, parking_space_id, tuple(position) if position is not None else None, arrival_area_ratio,
+                         json.dumps(parking_condition, sort_keys=True))
             if cache_key in self.plan_cache:
                 return {**deepcopy(self.plan_cache[cache_key]), "occupancy_observed_at": live["observed_at"]}
-            _, preference, parking_type = case
             if parking_space_id is not None:
                 region = next((r for r in semantic["regions"] if r["id"] == parking_space_id), None)
-                if region is None or region.get("type") != parking_type:
+                if (region is None or region.get("type") != parking_type
+                        or parking_space_id in rank_options.get('excluded_space_ids', ())):
                     raise ValueError("선택 조건에 맞는 주차칸 유형을 지정하세요.")
                 status = live["states"].get(parking_space_id, "unknown")
                 if status == "occupied":
                     raise ValueError("이미 점유된 주차칸입니다. 다른 빈칸을 선택하세요.")
                 if status != "free":
                     raise ValueError("빈칸 확인 중이거나 점유 정보가 없습니다.")
+                # 이미 확인한 칸을 대상으로 경로만 계산한다. 순위는 새 후보를 고를 때 적용한다.
+                rank_options = {}
             snapshot = {**self.snapshot, "spaces": [
                 {"parking_space_id": key, "status": value if parking_space_id in (None, key) else "unknown", "confidence": 1.0}
                 for key, value in live["states"].items()]}
             result = select_parking_from_map(semantic, graph, preference, parking_type=parking_type,
-                                             occupancy=snapshot, max_age_seconds=self.TTL_SECONDS, now=wall_now)
+                                             occupancy=snapshot, max_age_seconds=self.TTL_SECONDS, now=wall_now,
+                                             **rank_options)
             target = result["selected"]
             if position is None:
                 node_route = result["route"]
@@ -223,6 +263,8 @@ class LiveParking:
                     "projection_distance_px": dist(position, projected) if position is not None else 0,
                     "score": result["score"], "occupancy_checked": True,
                     "occupancy_observed_at": live["observed_at"], "available": True}
+            if parking_condition is not None:
+                plan['parking_condition'] = parking_condition.copy()
             if len(self.plan_cache) >= 32:
                 self.plan_cache.clear()
             self.plan_cache[cache_key] = deepcopy(plan)

@@ -4,12 +4,12 @@
 
 ## 앱 파일과 설정
 
-- `q_rover_encoder_receiver.zip`은 사용자 최종 Export를 반영한 앱입니다. 스케치의 공백만 있는 빈 줄 한 곳만 정리했고 제어 코드는 그대로입니다. 수정 전 Export는 Git 제외 `backups/`에 보관했습니다. App Lab에서 Import한 뒤 Run합니다.
+- `q_rover_encoder_receiver.zip`에는 도착 부저가 추가된 앱이 들어 있습니다. App Lab에서 기존 앱을 정지하고 이 ZIP을 Import한 뒤 Run합니다. 업데이트된 `web_drive.py`를 기존 옵션으로 다시 실행합니다.
 - `q_rover_encoder_receiver/`의 `app.yaml`, `python/main.py`, `sketch/sketch.ino`, `sketch/sketch.yaml`은 ZIP의 내용과 바이트 단위로 같습니다. ZIP 내부 앱 폴더 이름은 `q-rover-encoder-receiver`입니다.
 - 보드는 Arduino UNO Q이며 HC-020K 상승 에지 입력은 왼쪽 D2·오른쪽 D7, 모터는 왼쪽 D5/D3·오른쪽 D6/D9입니다.
 - 최종 스케치는 왼쪽 극성 `1`, 오른쪽 `-1`, 전진·회전·미세 회전 PWM `150`, `KP=5.0`, 중복 에지 제외 간격 `2000us`를 사용합니다. 다른 하드웨어는 극성과 구동 출력을 다시 확인합니다.
 - ToF는 최종 Export에서 꺼져 있습니다. 해당 앱은 ToF 장애물 자동 정지를 제공하지 않습니다.
-- MCU는 `encoder_step`, `encoder_poll`, `encoder_stop`을 제공합니다. Python 콘솔의 `step / timed_step` 표시는 Python 수신기가 지원하는 메시지 목록이며, 최종 MCU 스케치에는 `timed_step`이 없습니다. 최종 앱과 주행할 때는 반드시 `--encoder-drive`를 사용합니다.
+- MCU는 `encoder_step`, `encoder_poll`, `encoder_stop`, `rover_arrived`를 제공합니다. Python 콘솔의 `step / timed_step` 표시는 Python 수신기가 지원하는 메시지 목록이며, 최종 MCU 스케치에는 `timed_step`이 없습니다. 최종 앱과 주행할 때는 반드시 `--encoder-drive`를 사용합니다.
 
 ## 웹캠·핫스팟 실행
 
@@ -47,6 +47,8 @@ USB는 같은 실행 명령의 `--rover-host "$roverHost"`를 `--usb`로 바꿉�
 매 동작 뒤 새 관측 한 장으로 다음 명령을 결정합니다. 같은 프레임을 재사용하지 않습니다. 관측 유효 시간은 촬영 후 200ms이며 마커가 사라지거나 오래되면 제동하고 같은 테스트에서 재관측을 기다립니다. 새 위치가 돌아오면 자동 재개합니다. 웹 Stop·새 테스트·목적지 점유/만료·MCU 고장·통신 오류는 종료 사유입니다.
 
 마커 중심과 목적지 중심의 거리가 기본 2cm 이내인 새 관측 한 장이면 즉시 제동합니다. 최종 방향·차체 겹침·연속 관측 횟수는 요구하지 않습니다. 반경은 사전 검사와 실주행 양쪽에 `--arrival-radius-cm`으로 지정할 수 있습니다. 웹 화면의 성공 표시와 PC 주행기의 cm 도착 판정은 별개이며 터미널의 모터 주행 완료 메시지를 확인합니다.
+
+실주행에서 도착 제동이 확인되면 D8 능동 부저에 120ms 소리, 100ms 쉼, 120ms 소리 패턴을 한 번 요청합니다. 첫 관측부터 도착 반경 안에 있는 경우도 포함합니다. 사전 검사와 사용자 중단, 오류 정지에서는 부저 요청을 보내지 않습니다.
 
 ## 통신과 오류
 

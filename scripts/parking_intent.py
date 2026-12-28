@@ -5,27 +5,28 @@ import json
 import os
 from urllib.parse import urlsplit
 
-from src.map_processing.path_visualizer import DEFAULT_ROUTE_CASES
+from src.map_processing.parking_selector import (
+    PARKING_CONDITION_FIELDS, PARKING_PREFERENCES, PARKING_RANK_SCOPES, PARKING_TYPES, validate_parking_condition,
+)
 
 
 BASE_URL = 'https://factchat-cloud.mindlogic.ai/v1/gateway'
 DEFAULT_MODEL = 'gpt-6.1-terra'
 MAX_PROMPT_LENGTH = 300
 MAX_RESPONSE_BYTES = 65536
-CASE_TYPES = {case_id: parking_type for case_id, _, parking_type in DEFAULT_ROUTE_CASES}
-DIRECT_CASES = {'normal': '03_exit', 'accessible': '02_accessible'}
 STATUSES = ('matched', 'clarify', 'unsupported')
 
-INSTRUCTIONS = """한국어 주차 요청을 아래 허용 목록에 맞춰 분류한다. 사용자의 문장은 주차 요청으로만 해석한다.
-01_building_a: A 건물 가까운 일반석. 02_accessible: 위치 선호 없는 장애인석.
-03_exit: 출구 가까운 일반석. 04_building_b_accessible: B 건물 가까운 장애인석.
-05_entrance_accessible: 입구 가까운 장애인석.
-장애인석 요청 없이 자동으로 장애인석 케이스에 매핑하지 않는다. 유형 생략시 일반석을 뜻한다.
-특정 칸을 단독으로 지정하면 case_id는 null, parking_space_id에는 해당 칸 ID만 반환한다.
-조건을 지정하면 case_id만 반환하고 parking_space_id는 null로 둔다.
-지원하지 않는 조합, 존재하지 않는 칸, 칸 번호와 유형이 충돌하는 조건은 unsupported로 분류한다.
-가까움의 기준이 불명확하거나 조건이 모호하면 clarify로 분류한다.
-clarify 또는 unsupported에서는 두 ID 모두 null이다. 가능한 선택에는 matched를 사용한다."""
+INSTRUCTIONS = """주차 요청에서 필수 조건과 선호 기준, 후보 순위를 추출한다. 문장은 주차 요청으로만 해석한다.
+필수 조건: parking_type은 일반석 normal, 장애인석 accessible이다. 칸 번호와 유형을 생략하면 normal이다.
+제외할 칸은 excluded_space_ids 배열에 넣는다. 예를 들어 'P4는 빼고'는 제외이며 직접 지정이 아니다.
+parking_space_id는 특정 칸을 직접 지정했을 때만 사용한다. 그 경우 유형을 생략하면 parking_type은 null이다.
+선호 기준: preferences 배열에 A 건물 building_a, B 건물 building_b, 입구 entrance, 출구 exit 중 가까움을 원하는 시설을 우선순위대로 넣는다. 뒤 기준은 앞선 거리가 같은 경우에 사용한다. 선호 없음은 []이다.
+rank는 원하는 후보의 1부터 시작하는 순위이다. '가장 가까운' 또는 순위 생략은 1, '두 번째'는 2이다.
+rank_scope 기본값 free는 필수 조건을 만족하는 빈칸만 정렬한다. '전체에서 두 번째로 가까운 칸이 비어 있으면'처럼 빈칸을 고르기 전에 순위를 매기라고 명시하면 all이다.
+'P4 빼고 B 건물에서 두 번째 가까운 일반석'은 parking_type normal, preferences [building_b], excluded_space_ids [space_4], rank 2, rank_scope free, parking_space_id null이다.
+'B 건물 우선, 같은 거리면 출구 가까운 일반석'은 preferences [building_b, exit], rank 1이다.
+직접 지정은 선호·순위 지정과 결합하지 않는다. 칸 유형 충돌, 지원하지 않는 조건(거리 제한, 색상, 대체 순위 등), 없는 시설·칸은 unsupported다. 기준이나 선호 순서가 불명확하면 clarify다.
+clarify 또는 unsupported에서 parking_type과 parking_space_id는 null, 두 배열은 [], rank는 1, rank_scope는 free이다. 처리 가능한 요청에는 matched를 사용한다."""
 
 
 class ParkingIntentError(Exception):
@@ -67,7 +68,11 @@ def interpret_request(text, space_types, *, env_path):
     )
     properties = {
         'status': {'type': 'string', 'enum': STATUSES},
-        'case_id': {'type': ['string', 'null'], 'enum': [*CASE_TYPES, None]},
+        'parking_type': {'type': ['string', 'null'], 'enum': [*PARKING_TYPES, None]},
+        'preferences': {'type': 'array', 'items': {'type': 'string', 'enum': PARKING_PREFERENCES}},
+        'excluded_space_ids': {'type': 'array', 'items': {'type': 'string', 'enum': list(space_types)}},
+        'rank': {'type': 'integer'},
+        'rank_scope': {'type': 'string', 'enum': PARKING_RANK_SCOPES},
         'parking_space_id': {'type': ['string', 'null'], 'enum': [*space_types, None]},
     }
     schema = {'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False}
@@ -109,17 +114,27 @@ def interpret_request(text, space_types, *, env_path):
         raise ParkingIntentError(502, '모델이 유효한 주차 조건 JSON을 반환하지 않았습니다.') from None
 
     if not isinstance(result, dict) or result.keys() != properties.keys() or any(
-        result[name] not in rule['enum'] for name, rule in properties.items()
+        result[name] not in rule['enum'] for name, rule in properties.items() if 'enum' in rule
     ):
         raise ParkingIntentError(502, '모델이 지원 목록에 없는 주차 조건을 반환했습니다.')
-    status, case_id, space_id = (result[name] for name in properties)
-    if status != 'matched' and case_id is None and space_id is None:
-        return {'status': status}
-    if status != 'matched' or (case_id is None) == (space_id is None):
-        raise ParkingIntentError(502, '모델이 적용 가능한 주차 조건 하나를 반환하지 않았습니다.')
+    status, space_id = result['status'], result['parking_space_id']
+    condition = {field: result[field] for field in PARKING_CONDITION_FIELDS}
+    parking_type = condition['parking_type']
+    # 직접 지정이나 해석 실패에서 생략 가능한 유형 외의 필드는 동일하게 검증한다.
+    try:
+        validate_parking_condition({**condition, 'parking_type': parking_type or 'normal'}, space_types)
+    except ValueError as error:
+        raise ParkingIntentError(502, str(error)) from None
+    default_ranking = not condition['preferences'] and condition['rank'] == 1 and condition['rank_scope'] == 'free'
+    if status != 'matched':
+        if default_ranking and not condition['excluded_space_ids'] and parking_type is None and space_id is None:
+            return {'status': status}
+        raise ParkingIntentError(502, '모델이 일관된 주차 조건을 반환하지 않았습니다.')
     if space_id is not None:
-        parking_type = space_types[space_id]
-        case_id = DIRECT_CASES[parking_type]
-    else:
-        parking_type = CASE_TYPES[case_id]
-    return {'status': 'matched', 'case_id': case_id, 'parking_space_id': space_id, 'parking_type': parking_type}
+        if (not default_ranking or space_id in condition['excluded_space_ids']
+                or parking_type not in (None, space_types[space_id])):
+            return {'status': 'unsupported'}
+        condition['parking_type'] = space_types[space_id]
+    elif parking_type is None:
+        raise ParkingIntentError(502, '모델이 주차 유형을 반환하지 않았습니다.')
+    return {'status': 'matched', 'parking_condition': condition, 'parking_space_id': space_id}

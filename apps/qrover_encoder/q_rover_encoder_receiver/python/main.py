@@ -96,6 +96,9 @@ def serve(connection, call):
                     call, "timed_step", mode, duration
                 )
 
+            elif kind == "arrived":
+                result = mcu_call(call, "rover_arrived")
+
             elif kind == "poll":
                 result = mcu_call(call, "encoder_poll")
 

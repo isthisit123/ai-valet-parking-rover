@@ -586,7 +586,22 @@ def handler_for(web_root, output_root, labels_path, mapping_path, aruco_helper=N
             elif camera is not None and path == "/api/camera/detections":
                 self.send_json(200, camera.results())
             elif path == "/api/arrival-tests":
-                self.send_json(200, arrival.catalog())
+                catalog = arrival.catalog()
+                query = parse_qs(urlsplit(self.path).query)
+                if catalog['ready'] and query.get('capture_id') == [catalog['capture_id']]:
+                    encoded = query.get('parking_condition', [None])[0]
+                    if encoded is not None or {'preference', 'parking_type'} <= query.keys():
+                        try:
+                            condition = (json.loads(encoded) if encoded is not None else
+                                         {key: query[key][0] for key in ('preference', 'parking_type')})
+                            catalog['intent_preview'] = parking.preview_condition(
+                                condition, capture_id=catalog['capture_id'],
+                                parking_space_id=query.get('parking_space_id', [None])[0],
+                                confirmed_space_id=query.get('confirmed_space_id', [None])[0],
+                            )
+                        except (ValueError, RecursionError):
+                            catalog['intent_preview'] = {'available': False, 'message': '주차 조건 JSON을 확인하세요.'}
+                self.send_json(200, catalog)
             elif path == "/api/arrival-test":
                 try:
                     state = arrival.current()
@@ -680,6 +695,10 @@ def handler_for(web_root, output_root, labels_path, mapping_path, aruco_helper=N
                     result = interpret_request(text.strip(), space_types, env_path=BASE_DIR / '.env')
                 finally:
                     intent_busy.release()
+                if result['status'] == 'matched':
+                    result['preview'] = parking.preview_condition(
+                        result['parking_condition'], capture_id=capture_id, parking_space_id=result['parking_space_id'],
+                    )
                 if busy.locked() or parking.space_types()[0] != capture_id:
                     raise ParkingIntentError(409, '지도가 갱신됐습니다. 주차 조건을 다시 해석하세요.')
             except ParkingIntentError as error:
@@ -772,7 +791,9 @@ def handler_for(web_root, output_root, labels_path, mapping_path, aruco_helper=N
                     self.send_json(200, arrival.start(options.get("case_id"), capture_id=options.get("capture_id"),
                                                       radius_px=options.get("radius_px", 15),
                                                       hold_seconds=options.get("hold_seconds", 2.0),
+                                                      parking_condition=options.get("parking_condition"),
                                                       parking_space_id=options.get("parking_space_id"),
+                                                      expected_parking_space_id=options.get("expected_parking_space_id"),
                                                       auto_retarget=options.get("auto_retarget", True),
                                                       arrival_area_ratio=options.get("arrival_area_ratio", 0.5)))
                 except (ValueError, OSError) as error:

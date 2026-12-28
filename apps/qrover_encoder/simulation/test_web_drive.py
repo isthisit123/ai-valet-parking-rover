@@ -41,7 +41,7 @@ def occupancy():
 
 
 class WebDriveTests(unittest.TestCase):
-    def test_encoder_mode_uses_legacy_step_and_stops_on_arrival(self):
+    def test_encoder_mode_uses_legacy_step_and_beeps_once_after_arrival_stop(self):
         receiver = ModuleType('receiver')
         exec(compile(read_receiver('python/main.py'), 'receiver.py', 'exec'), receiver.__dict__)
         bundle = dict(state=state(), occupancy=occupancy(), loss_count=0,
@@ -79,7 +79,10 @@ class WebDriveTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertFalse(errors)
         self.assertEqual(calls[0], ('encoder_step', 1, 3))
-        self.assertTrue(all(call == ('encoder_stop',) for call in calls[1:]))
+        self.assertEqual(calls.count(('rover_arrived',)), 1)
+        notification = calls.index(('rover_arrived',))
+        self.assertEqual(calls[notification - 1], ('encoder_stop',))
+        self.assertTrue(all(call == ('encoder_stop',) for call in calls[notification + 1:]))
 
     def test_first_step_reports_tof_fault_after_receiver_closes(self):
         receiver = ModuleType('receiver')

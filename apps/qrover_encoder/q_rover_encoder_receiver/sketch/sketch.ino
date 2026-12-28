@@ -30,6 +30,11 @@ constexpr int RI2 = 9;
 constexpr int LE = 2;
 constexpr int RE = 7;
 
+// D8은 트랜지스터를 거쳐 능동 부저를 켜고 끈다.
+constexpr int BUZZER_PIN = 8;
+bool arrivalBeepActive = false;
+unsigned long arrivalBeepStartedAt = 0;
+
 constexpr int LEFT_FORWARD_SIGN = 1;
 constexpr int RIGHT_FORWARD_SIGN = -1;
 
@@ -218,6 +223,24 @@ int roverStop() {
   return state;
 }
 
+// 도착 알림은 정상 정지 상태에서만 예약한다.
+int roverArrived() {
+  if (state != 0) return state < 0 ? state : -7;
+  arrivalBeepStartedAt = millis();
+  arrivalBeepActive = true;
+  digitalWrite(BUZZER_PIN, HIGH);
+  return 0;
+}
+
+// 120ms 소리 → 100ms 쉼 → 120ms 소리. 제어 루프를 막지 않는다.
+void updateArrivalBeep() {
+  if (!arrivalBeepActive) return;
+  unsigned long elapsed = millis() - arrivalBeepStartedAt;
+  bool soundOn = elapsed < 120 || (elapsed >= 220 && elapsed < 340);
+  digitalWrite(BUZZER_PIN, soundOn ? HIGH : LOW);
+  if (elapsed >= 340) arrivalBeepActive = false;
+}
+
 void control() {
   if (state != 1) return;
 
@@ -314,6 +337,8 @@ void control() {
 }
 
 void setup() {
+  pinMode(BUZZER_PIN, OUTPUT);
+  digitalWrite(BUZZER_PIN, LOW);
 
 
   const int pins[] = {LI1, LI2, RI1, RI2};
@@ -339,9 +364,11 @@ void setup() {
   Bridge.provide_safe("encoder_step", roverStep);
   Bridge.provide_safe("encoder_poll", roverPoll);
   Bridge.provide_safe("encoder_stop", roverStop);
+  Bridge.provide_safe("rover_arrived", roverArrived);
 }
 
 void loop(){
+  updateArrivalBeep();
   control();
   rangePoll();
   control();

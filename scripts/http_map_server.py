@@ -26,12 +26,13 @@ from src.map_processing.map_config import BASE_DIR, DEFAULT_MAP, MapConfig, vali
 from src.map_processing.semantic_mapper import detect_regions, map_semantics, mask_paper_background
 from src.map_processing.path_visualizer import export_routes
 from scripts.generate_map import default_ocr_python, generate_map as generate_ocr_map
+from scripts.parking_intent import MAX_PROMPT_LENGTH, ParkingIntentError, interpret_request
 from scripts.parking_regions import export_parking_regions
 from scripts.server_camera import ServerCamera, encode_image
 from src.rover_control.aruco_tracker import ArucoTracker
 from src.rover_control.arrival_test import ArrivalTest
 from src.rover_control.live_parking import LiveParking
-from src.rover_control.pose_sender import CapturePose, save_camera_position
+from src.rover_control.pose_sender import DEFAULT_MARKER_HEIGHT_CM, CapturePose, save_camera_position
 from src.rover_control.map_preview import capture_floor_points, export_cm_routes, read_json, verify_junction
 
 
@@ -364,7 +365,7 @@ def validate_camera_measurement(data):
     if not isinstance(data, dict):
         raise ValueError("카메라 좌표는 JSON 객체여야 합니다.")
     position = data.get("camera_position_cm")
-    height = data.get("marker_height_cm", 10.5)
+    height = data.get("marker_height_cm", DEFAULT_MARKER_HEIGHT_CM)
     if (not isinstance(position, list) or len(position) != 3
             or any(type(v) not in (int, float) or not math.isfinite(v) for v in position)
             or type(height) not in (int, float) or not math.isfinite(height) or height < 0
@@ -496,6 +497,7 @@ def handler_for(web_root, output_root, labels_path, mapping_path, aruco_helper=N
         spec.loader.exec_module(module)
         base = module.handler_for(web_root)
     busy = threading.Lock()
+    intent_busy = threading.Lock()
     camera = None if camera_index is None else ServerCamera(
         camera_index, vehicle_model_path(web_root), tracker, arrival, parking, aruco_period_ms / 1000)
 
@@ -656,10 +658,44 @@ def handler_for(web_root, output_root, labels_path, mapping_path, aruco_helper=N
             return (host.lower() in expected and origin in (None, "http://" + host)
                     and self.headers.get("Sec-Fetch-Site") != "cross-site")
 
+        def parking_intent(self):
+            try:
+                length = int(self.headers.get('Content-Length', 0))
+                if self.headers.get_content_type() != 'application/json' or not 0 < length <= 4096:
+                    raise ValueError('주차 조건은 4KiB 이내 application/json으로 입력하세요.')
+                self.connection.settimeout(2)
+                data = json.loads(self.rfile.read(length))
+                text = data.get('text') if isinstance(data, dict) else None
+                if not isinstance(text, str) or not 0 < len(text.strip()) <= MAX_PROMPT_LENGTH:
+                    raise ValueError(f'주차 조건을 1~{MAX_PROMPT_LENGTH}자로 입력하세요.')
+                catalog = arrival.catalog(live=False)
+                if busy.locked() or not catalog['ready'] or data.get('capture_id') != catalog['capture_id']:
+                    raise ParkingIntentError(409, '현재 지도를 확인한 뒤 주차 조건을 다시 해석하세요.')
+                capture_id, space_types = parking.space_types()
+                if capture_id != catalog['capture_id']:
+                    raise ParkingIntentError(409, '지도가 갱신됐습니다. 주차 조건을 다시 해석하세요.')
+                if not intent_busy.acquire(blocking=False):
+                    raise ParkingIntentError(409, '앞선 주차 조건을 해석 중입니다. 잠시 뒤 다시 시도하세요.')
+                try:
+                    result = interpret_request(text.strip(), space_types, env_path=BASE_DIR / '.env')
+                finally:
+                    intent_busy.release()
+                if busy.locked() or parking.space_types()[0] != capture_id:
+                    raise ParkingIntentError(409, '지도가 갱신됐습니다. 주차 조건을 다시 해석하세요.')
+            except ParkingIntentError as error:
+                self.send_json(error.status, {'error': str(error)})
+            except (ValueError, OSError) as error:
+                self.send_json(400, {'error': str(error)})
+            else:
+                self.send_json(200, {'capture_id': capture_id, **result})
+
         def do_POST(self):
             path = urlsplit(self.path).path
-            if camera is not None and not self.local_camera_request():
+            if (camera is not None or path == '/api/parking-intent') and not self.local_camera_request():
                 self.send_error(403)
+                return
+            if path == '/api/parking-intent':
+                self.parking_intent()
                 return
             if camera is not None and path in ("/api/camera/start", "/api/camera/monitor", "/api/camera/stop"):
                 try:

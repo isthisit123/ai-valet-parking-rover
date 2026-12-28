@@ -70,6 +70,12 @@ class LiveParking:
                 self.cache_states = None
             return self.context
 
+    def space_types(self):
+        with self.lock:
+            report, semantic, _, _ = self._context()
+            return report['capture_id'], {region['id']: region['type'] for region in semantic['regions']
+                                          if region.get('type') in ('normal', 'accessible')}
+
     def update(self, data, *, now=None, wall_now=None):
         now = time.monotonic() if now is None else now
         wall_now = wall_now or datetime.now(timezone.utc)

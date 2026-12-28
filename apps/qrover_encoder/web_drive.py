@@ -109,12 +109,18 @@ class WebFeed:
         try:
             from src.rover_control.pose_sender import PoseUnavailable
 
+            marker_id = None
             while not self.done.is_set():
                 started = time.monotonic()
                 self.converter.require_current()
                 if self.settings_path.read_bytes() != self.settings_bytes:
                     raise ValueError('카메라 실측값이 변경됐습니다. 다시 실행하세요.')
                 try:
+                    if marker_id is None:
+                        marker_id = self.read('/api/aruco-config').get('marker_id')
+                        if type(marker_id) is not int or marker_id < 0:
+                            raise ValueError('웹 서버의 로버 ArUco 마커 ID가 올바르지 않습니다.')
+                        self.converter.marker_id = marker_id
                     occupancy = self.read('/api/parking-occupancy')
                     observation = self.read('/api/rover-pose')
                 except WebTransportUnavailable as error:

@@ -17,10 +17,13 @@
 | --- | --- | --- |
 | `GET /api/rover-pose` | 원본 ArUco 관측과 `arrival_test` 상태 | 현재 촬영 시각·마커·테스트·목적지 확인 |
 | `GET /api/parking-occupancy` | 현재 지도·캡처의 점유와 TTL | 목적지의 최신 `free` 상태 검사 |
+| `POST /api/parking-intent` | 자연어 해석과 현재 지도 기준 선택값 확인 | 웹 UI가 먼저 호출하고 적용한 조건을 기존 시작 API에 전달 |
 | `POST /api/arrival-test/start`, `/api/arrival-test/stop` | 웹 테스트 시작·중단 | 웹 UI가 호출하며 주행기는 상태 변화를 읽음 |
 | `POST /api/camera/start`, `/api/camera/monitor`, `/api/camera/stop` | Python 카메라·감시 제어 | 웹 UI의 카메라·감시 모드 |
 | `POST /api/camera/map-capture` | Python 카메라 원본에서 지도 생성 | 웹 UI의 PNG 전송·맵 생성 |
 | `POST /api/map-capture` | 브라우저·파일 원본 PNG의 지도 생성 | 별도 입력 경로 |
+
+`POST /api/parking-intent`는 `{ "text": "P2에 주차해 줘", "capture_id": "<현재 캡처 ID>" }`를 받습니다. 해석 성공 시 `status: matched`, `capture_id`, `case_id`, `parking_space_id`, `parking_type`을 반환합니다. 조건에 따른 자동 선택이면 `parking_space_id`는 `null`입니다. `clarify`와 `unsupported`는 선택값 없이 화면에서 안내합니다. 해석 중 지도가 바뀌면 재해석을 요구하고, 점유 여부는 기존 테스트 시작 API에서 확인합니다.
 
 웹 주행기는 같은 PC의 localhost HTTP 서버만 허용합니다. 보드의 핫스팟 IP는 이 웹 API 주소가 아니라 TCP 모터 수신 앱의 주소입니다.
 
@@ -80,7 +83,7 @@ PC 응답 제한이 Bridge 대기보다 짧아 내부 오류 응답 전에 PC가
 
 ### HTTP 지도에서 웹 구역 자동 등록
 
-지도 생성 패널의 렌즈 X·Y·Z와 마커 높이는 PNG 요청의 선택 헤더 `X-Rover-Camera-Position`으로 전달합니다. 값은 `{"camera_position_cm":[53,151.7,111.5],"marker_height_cm":10.5}` 형식입니다. 전체 생략 시 기존 지도 API 동작을 유지합니다. 유한 숫자 3개, 0 이상 마커 높이, Z>마커 높이를 검사하고 현재 웹캠 세션·유효한 원본 크기 및 서버 `--marker-layout`이 있어야 등록할 수 있습니다.
+지도 생성 패널의 렌즈 X·Y·Z와 마커 높이는 PNG 요청의 선택 헤더 `X-Rover-Camera-Position`으로 전달합니다. 값은 `{"camera_position_cm":[53,151.7,111.5],"marker_height_cm":12}` 형식입니다. 높이 필드 생략 시 12cm가 적용됩니다. 전체 헤더 생략 시 기존 지도 API 동작을 유지합니다. 유한 숫자 3개, 0 이상 마커 높이, Z>마커 높이를 검사하고 현재 웹캠 세션·유효한 원본 크기 및 서버 `--marker-layout`이 있어야 등록할 수 있습니다.
 
 cm 검증과 지도·경로 게시가 모두 성공하면 응답 `camera_position.status: saved` 및 `files.camera_position`을 추가하고 `world/camera_position.json`을 같은 폴더 교체 작업으로 게시합니다. 최종 캡처 보고서·보정 파일 해시에 묶으므로 기존 위치 전송기가 그대로 읽습니다. 검증 실패 시 `camera_position.status: not_saved`와 이유를 표시하고 설정을 생성하지 않습니다. 기존 ParkingHaeven 원본·YOLO 모델·픽셀 좌표 API는 변경하지 않습니다.
 
@@ -183,7 +186,7 @@ $model = ".\web\parkinghaeven\models\parking_cars.onnx"
 
 십자로 계산한 전지 외곽은 영상 가로·세로 각각 2%의 작은 이탈만 허용합니다. 보정 보고서의 선택 필드 `paper_bounds`에는 원래 `projected_corners_px`, `tolerance_px`, `slightly_outside`를 기록합니다. 실제 종이 경계 검출이나 잘린 부분의 복원을 뜻하지 않으며, 독립 확인점 검증·사진 해시 검사는 그대로 적용합니다. 큰 범위 이탈은 계산 좌표·영상 크기를 포함한 오류로 차단합니다.
 
-로버 실측 치수는 폭 15cm, 전체 길이 19cm입니다. 주행 제어 기준점은 좌우 구동 바퀴 축의 중간점이며 앞끝까지 9.5cm, 뒤끝까지 9.5cm입니다. 좌우 폭이 대칭이라고 가정하면 기준점에서 좌우 각각 7.5cm를 차지합니다. 마커 면 높이는 약 10.5cm이고 마커 중심의 수평 위치는 주행 제어 기준점과 일치하며 중심 오프셋은 0cm입니다. 이 치수는 통로·주차칸·회전 공간 검사의 입력 기준으로 기록하며, 현재 경로 추종의 차체 외곽 충돌 검사는 후속 구현 대상입니다.
+로버 실측 치수는 폭 15cm, 전체 길이 19cm입니다. 주행 제어 기준점은 좌우 구동 바퀴 축의 중간점이며 앞끝까지 9.5cm, 뒤끝까지 9.5cm입니다. 좌우 폭이 대칭이라고 가정하면 기준점에서 좌우 각각 7.5cm를 차지합니다. 현재 마커 면 높이는 12cm이고 마커 중심의 수평 위치는 주행 제어 기준점과 일치하며 중심 오프셋은 0cm입니다. 이 치수는 통로·주차칸·회전 공간 검사의 입력 기준으로 기록하며, 현재 경로 추종의 차체 외곽 충돌 검사는 후속 구현 대상입니다.
 
 - 자동 보정에서는 빨간 십자 A~D의 실측 cm 좌표를 한 번 등록하고 같은 배치의 새 카메라 프레임에서 픽셀을 다시 검출합니다. 실물 주행에는 독립 확인점 E의 검증을 통과한 경로를 전달합니다. 기본 지도의 E는 A~D 안쪽에 있는 `space_5` 진입 도로와 EN–EX 도로의 교점입니다. 보정 보고서의 `validation`에는 교점의 시설 ID, 픽셀, 실측 cm, 변환한 cm, 오차가 기록됩니다. 캡처 PNG와 라벨 및 보정 보고서를 주행 경로와 함께 전달합니다. [자동 보정 실행 방법](../README.md#카메라에서-빨간-십자-자동-검출)
 - HTTP에서 `--marker-layout`를 사용하면 같은 캡처의 픽셀 경로를 재사용해 `latest/world/`에 보정 결과를 저장합니다. API의 `world_calibration.status`가 `verified`이면 주차칸 중앙까지의 cm 경로를 제공합니다. `route_generation`의 정적 픽셀 파일은 도로 진입점에서 끝나며, 웹의 실시간 도착 시험은 선택한 칸 중앙까지 별도 미리보기 구간을 연결합니다. [HTTP 자동 보정 실행 방법](../README.md#같은-http-사진으로-cm-지도-만들기)
@@ -198,7 +201,7 @@ $model = ".\web\parkinghaeven\models\parking_cars.onnx"
 - 별도 위치 전송기 `pose_sender`를 실행하는 기존 경로에서는 같은 노트북의 UDP `127.0.0.1:8766`으로 약 0.10초마다 위치를 보냅니다. `captured_monotonic_s`와 0.20초 유효 시간을 검사합니다. 최종 웹 주행기는 HTTP 관측을 직접 사용합니다.
 - `src.rover_control.pose_sender`는 주행 전에 검증·저장한 바닥 변환식을 읽고, ArUco API가 보내는 로버 마커의 원본 픽셀 위치·방향을 월드로 바꿉니다. 웹캠 원본과 지도 PNG의 같은 비율 크기 차이를 반영합니다. 같은 구도에서 십자가 가려져도 변환식을 재사용합니다. 위치 메시지에는 `map_image_sha256`과 `id_assignment_revision`도 포함하며 주행기가 경로와 대조합니다. `--preview-only`로 위치를 확인할 수 있습니다.
 - 기존 `drive --route`는 시작 시 지정한 정적 cm 경로를 읽습니다. 웹 주행기 `apps/qrover_encoder/web_drive.py`는 `/api/rover-pose`의 `arrival_test.parking_space_id`와 `/api/parking-occupancy`를 읽습니다. 같은 캡처에서 높이 보정한 마커 중심 한 점을 출발점으로 삼고, 바닥 Homography로 변환한 도로 그래프를 따라 선택한 칸 중심까지 주행합니다. 같은 테스트에서 경로 버전이 증가하면 제동 후 경로를 교체합니다. 추적 유실 시 제동하고 새 관측으로 재개합니다. 새 테스트·지도·조건, 웹 Stop, 점유 만료, MCU·통신 오류에는 종료합니다. 기본 실행은 사전 검사이며 최종 App Lab 앱에는 사전 검사·실주행 모두 `--encoder-drive`를 사용하고, 실주행에 `--drive`를 추가합니다. 최종 수신 앱은 엔코더 ON·ToF OFF이며 전진 1~5펄스·회전 1~2펄스의 `step` 명령을 처리합니다. 각 동작 뒤 새 ArUco 관측으로 보정합니다. 2026-11-25 사용자가 실물 주행 정상 동작을 확인했습니다. 모터는 마커 중심이 목표 중심의 기본 2cm 반경에 들어온 첫 관측에서 정지합니다. [실행](../apps/qrover_encoder/README_KO.md)
-- 높이 보정에는 `--camera-position-cm X Y Z`로 전지 원점 기준 렌즈 중심의 실측 위치를 입력합니다. X·Y는 렌즈에서 수직으로 내린 점이며 카메라가 바라보는 화면 중심점과 다릅니다. Z는 전지 표면부터 렌즈까지 수직 높이로, 전지 밖 X·Y와 음수 좌표도 허용합니다. `--marker-height-cm` 기본 10.5cm보다 Z가 커야 합니다. 바닥 투영점 Q를 `C_xy + (1-h/C_z)*(Q_xy-C_xy)`로 높이 평면에 옮긴 뒤, `--center-offset-cm` 기본 `[0, 0]cm`를 적용해 구동 바퀴 축 중간점을 계산합니다. 카메라 이동 후 위치를 다시 측정하고 지도를 재보정합니다. 구도 변경의 자동 감지는 없습니다. [측정·실행](../README.md#보정된-cm-위치를-주행-프로그램에-보내기)
+- 높이 보정에는 `--camera-position-cm X Y Z`로 전지 원점 기준 렌즈 중심의 실측 위치를 입력합니다. X·Y는 렌즈에서 수직으로 내린 점이며 카메라가 바라보는 화면 중심점과 다릅니다. Z는 전지 표면부터 렌즈까지 수직 높이로, 전지 밖 X·Y와 음수 좌표도 허용합니다. `--marker-height-cm`에 지정한 값 또는 저장값이 적용되며 기본값은 12cm입니다. Z는 적용한 마커 높이보다 커야 합니다. 바닥 투영점 Q를 `C_xy + (1-h/C_z)*(Q_xy-C_xy)`로 높이 평면에 옮긴 뒤, `--center-offset-cm` 기본 `[0, 0]cm`를 적용해 구동 바퀴 축 중간점을 계산합니다. 카메라 이동 후 위치를 다시 측정하고 지도를 재보정합니다. 구도 변경의 자동 감지는 없습니다. [측정·실행](../README.md#보정된-cm-위치를-주행-프로그램에-보내기)
 - 렌즈의 실측 X·Y·Z와 마커 높이는 캡처별 `world/camera_position.json`에 저장합니다. 명시적 `--camera-position-cm` 입력은 검증 후 현재 캡처에 설정을 저장하고, 생략하면 저장값을 사용합니다. 캡처 보고서·보정 파일의 SHA-256이 달라지면 재입력을 요구합니다. 과거 기록의 실측 숫자를 새 구도에 자동 이식하지 않습니다.
 - 높이 보정된 UDP 위치는 기존 월드 cm 계약을 유지하고 `position_reference: height_corrected_marker_with_offset`, `height_correction_applied: true`, `marker_height_cm`, `camera_position_cm`을 추가합니다. 주행기의 기존 좌표·지도 식별자 소비는 유지합니다. 웹의 `/api/rover-pose`는 상단 마커의 원본 카메라 픽셀을 제공하고, 도착 시험은 저장된 카메라 실측값이 있을 때 높이 보정 결과를 지도 픽셀로 역투영합니다. CLI의 높이 미보정 모드는 `--floor-projection-only --preview-only` 진단으로 제한하며 UDP를 전송하지 않습니다. 마커는 전지와 평행해야 하며 기울기·전방 부착 오차와 렌즈 왜곡은 별도로 확인합니다. 로버 마커 유실·중복, 관측 만료, 통신 오류, 카메라 세션·해상도 또는 기준 지도 불일치, 전송기 종료에는 기존대로 `lost`를 보냅니다.
 

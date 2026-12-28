@@ -6,6 +6,23 @@
     title.textContent = '로버 도착 판정 테스트';
     const note = document.createElement('p');
     note.textContent = '상단 「모드 선택 → 감시 모드」에서 차량 인식을 실행하세요. 노란 원 안의 첫 위치와 2초 뒤 새로 인식한 위치가 일치하면 도착입니다. 중간 미검출은 허용하며, 이동이 확인되면 다시 비교합니다. 카메라 좌표를 등록하면 마커 아래 바닥 위치를 사용합니다.';
+    const intentInput = document.createElement('input');
+    intentInput.type = 'text'; intentInput.maxLength = 300;
+    intentInput.placeholder = '예: A 건물 가까운 일반석에 주차해 줘';
+    intentInput.style.cssText = 'color:white;background:#1f2937;padding:8px;width:25rem;max-width:100%;';
+    const intentLabel = document.createElement('label');
+    intentLabel.append(document.createTextNode('자연어 주차 조건 '), intentInput);
+    const interpret = document.createElement('button');
+    interpret.textContent = '조건 해석';
+    interpret.style.cssText = 'padding:8px;background:#6d28d9;border-radius:6px;';
+    const applyIntent = document.createElement('button');
+    applyIntent.textContent = '조건 적용'; applyIntent.hidden = true;
+    applyIntent.style.cssText = 'padding:8px;background:#374151;border-radius:6px;';
+    const intentStatus = document.createElement('p');
+    intentStatus.role = 'status';
+    const intentControls = document.createElement('div');
+    intentControls.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:12px 0;';
+    intentControls.append(intentLabel, interpret, applyIntent);
     const select = document.createElement('select');
     select.style.cssText = 'color:white;background:#1f2937;padding:8px;width:28rem;max-width:100%;';
     const area = document.createElement('input');
@@ -37,7 +54,7 @@
     const controls = document.createElement('div');
     controls.style.cssText = 'display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:12px 0;';
     controls.append(select, spaceSelect, autoLabel, areaLabel, start, stop);
-    panel.append(title, note, controls, occupancyStatus, status, canvas);
+    panel.append(title, note, intentControls, intentStatus, controls, occupancyStatus, status, canvas);
     document.body.append(panel);
     const names = {'01_building_a':'A 건물 가까운 일반석', '02_accessible':'장애인석 지정',
         '03_exit':'출구 가까운 일반석', '04_building_b_accessible':'B 건물 가까운 장애인석',
@@ -45,10 +62,42 @@
     let catalog = {ready:false,cases:[]}, state = {status:'idle'}, busy = false, mapBusy = false, image = null, actionEpoch = 0;
     let lastCatalogPoll = -Infinity, catalogBusy = false;
     let caseKeys = null, spaceKeys = null, bridgeError = '';
+    let intent = null, intentEpoch = 0, intentPending = false, intentMessage = '';
     const spaceOptions = new Map();
     const parkingName = id => id ? id.replace(/^space_(\d+)$/, 'P$1') : '선택 가능한 빈칸 없음';
     const active = () => state.case_id === select.value && !['idle', 'stopped', 'invalidated', 'unavailable'].includes(state.status);
+    const testInProgress = () => ['running', 'holding', 'waiting_for_tracking', 'blocked'].includes(state.status);
     const previewRadius = circle => Math.min(Math.sqrt(circle.parking_area_px2 * Number(area.value) / 100 / Math.PI), circle.max_radius_px);
+
+    function resetIntent(clearApplied = false) {
+        intentEpoch++;
+        if (clearApplied && intent?.applied) {
+            select.value = '';
+            spaceSelect.value = '';
+        }
+        intent = null;
+        intentMessage = '';
+    }
+
+    function renderIntent() {
+        const canUseIntent = catalog.ready && !mapBusy && !busy && !testInProgress();
+        intentInput.disabled = mapBusy || testInProgress();
+        interpret.disabled = !canUseIntent || intentPending || !intentInput.value.trim();
+        applyIntent.hidden = !intent || intent.applied;
+        applyIntent.disabled = !canUseIntent || intent?.capture_id !== catalog.capture_id;
+        applyIntent.textContent = intent?.parking_type === 'accessible' ? '장애인석임을 확인하고 적용' : '조건 적용';
+        let message = intentMessage;
+        if (intent) {
+            const targetId = intent.parking_space_id || catalog.cases.find(item => item.case_id === intent.case_id)?.parking_space_id;
+            const target = (catalog.spaces || []).find(item => item.parking_space_id === targetId);
+            const type = intent.parking_type === 'accessible' ? '장애인석' : '일반석';
+            const condition = intent.parking_space_id ? `${parkingName(intent.parking_space_id)} 직접 지정 · ${type}` : names[intent.case_id];
+            const availability = {free:'빈칸', occupied:'점유', unknown:'미확인'};
+            const candidate = target ? `${parkingName(targetId)} · ${catalog.occupancy?.fresh ? availability[target.status] || '미확인' : '미확인'}` : '확인된 빈칸 없음';
+            message = `${intent.applied ? '적용한 조건' : '해석 결과'} · ${condition} / 현재 후보 · ${candidate}`;
+        }
+        if (intentStatus.textContent !== message) intentStatus.textContent = message;
+    }
 
     function renderSpaces() {
         const previous = spaceSelect.value;
@@ -86,6 +135,7 @@
     }
 
     function render() {
+        renderIntent();
         const live = active() ? state.occupancy : catalog.occupancy;
         if (live?.fresh) {
             const free = Object.values(live.states || {}).filter(value => value === 'free').length;
@@ -100,7 +150,8 @@
         const requested = (catalog.spaces || []).find(item => item.parking_space_id === spaceSelect.value);
         const selectedCase = catalog.cases.find(item => item.case_id === select.value);
         const available = requested ? requested.status === 'free' : selectedCase?.available;
-        start.disabled = busy || mapBusy || !catalog.ready || !select.value || !available || Boolean(live && !live.fresh)
+        start.disabled = busy || mapBusy || intentPending || Boolean(intent && !intent.applied)
+            || !catalog.ready || !select.value || !available || Boolean(live && !live.fresh)
             || !Number.isFinite(Number(area.value)) || Number(area.value)<10 || Number(area.value)>75;
         select.disabled = busy || mapBusy;
         spaceSelect.disabled = busy || mapBusy;
@@ -120,8 +171,10 @@
                 ? '\n높이 보정 적용 · 파란 점과 도착 판정은 마커 아래 바닥 위치 기준입니다.'
                 : '\n높이 보정 미적용 · 카메라 실측 좌표를 등록하고 테스트를 다시 시작하세요.';
             const selected = active() ? state : selectedCase;
-            if (selected?.parking_space_id && selected.goal_px) status.textContent += `\n목표 ${parkingName(selected.parking_space_id)} · (${selected.goal_px.map(v => Number(v).toFixed(1)).join(', ')}) px`;
-            if (selected?.arrival_region) {
+            const showRouteGoal = active() || !requested || requested.parking_space_id === selected?.parking_space_id;
+            if (!showRouteGoal) status.textContent += `\n지정한 목표 ${parkingName(requested.parking_space_id)}`;
+            else if (selected?.parking_space_id && selected.goal_px) status.textContent += `\n목표 ${parkingName(selected.parking_space_id)} · (${selected.goal_px.map(v => Number(v).toFixed(1)).join(', ')}) px`;
+            if (showRouteGoal && selected?.arrival_region) {
                 const circle = selected.arrival_region;
                 const percent = active() ? circle.actual_area_ratio * 100
                     : Math.PI * previewRadius(circle) ** 2 / circle.parking_area_px2 * 100;
@@ -191,9 +244,10 @@
         catalogBusy = true;
         const epoch = actionEpoch;
         try {
-            const previous = select.value;
             const incomingCatalog = await request('/api/arrival-tests');
             if (epoch !== actionEpoch || mapBusy) return;
+            if (intent && intent.capture_id !== incomingCatalog.capture_id) resetIntent(true);
+            const previous = select.value;
             catalog = incomingCatalog;
             lastCatalogPoll = performance.now();
             const keys = JSON.stringify(catalog.cases.map(item => item.case_id));
@@ -226,7 +280,43 @@
         render();
     }
 
+    intentInput.addEventListener('input', () => {resetIntent(true);render();});
+    interpret.addEventListener('click', async () => {
+        if (interpret.disabled) return;
+        resetIntent(true);
+        const epoch = intentEpoch;
+        const captureId = catalog.capture_id;
+        const isCurrent = () => intentEpoch === epoch && catalog.capture_id === captureId && !mapBusy;
+        intentPending = true;
+        intentMessage = '주차 조건을 해석하고 있습니다.';
+        render();
+        try {
+            const result = await request('/api/parking-intent', {text: intentInput.value.trim(), capture_id: captureId});
+            if (!isCurrent() || result.capture_id !== captureId) return;
+            if (result.status === 'matched') intent = result;
+            else intentMessage = result.status === 'clarify'
+                ? '어느 시설에 가까워야 하는지 또는 원하는 주차칸 번호를 입력하세요.'
+                : '지원하는 조건 조합이 없습니다. 아래 조건 목록이나 주차칸 번호를 확인하세요.';
+        } catch (error) {
+            if (isCurrent()) intentMessage = error.message;
+        } finally {
+            intentPending = false;
+            if (intentMessage === '주차 조건을 해석하고 있습니다.') intentMessage = '';
+            render();
+        }
+    });
+    applyIntent.addEventListener('click', () => {
+        if (applyIntent.hidden || applyIntent.disabled || !catalog.cases.some(item => item.case_id === intent.case_id)
+            || intent.parking_space_id && !spaceOptions.has(intent.parking_space_id)) return;
+        actionEpoch++;
+        select.value = intent.case_id;
+        renderSpaces();
+        spaceSelect.value = intent.parking_space_id || '';
+        intent.applied = true;
+        render();
+    });
     start.addEventListener('click', async () => {
+        if (start.disabled) return;
         actionEpoch++;
         busy = true;render();
         try {
@@ -244,11 +334,11 @@
         finally {busy=false;render();}
     }
     stop.addEventListener('click',stopTest);
-    select.addEventListener('change',()=>{renderSpaces();stopTest();});
-    spaceSelect.addEventListener('change',stopTest);
+    select.addEventListener('change',()=>{resetIntent();renderSpaces();stopTest();});
+    spaceSelect.addEventListener('change',()=>{resetIntent();stopTest();});
     spaceSelect.addEventListener('blur',()=>{renderSpaces();render();});
     area.addEventListener('input',render);
-    window.addEventListener('rover-map-start',()=>{actionEpoch++;mapBusy=true;state={status:'stopped'};render();});
+    window.addEventListener('rover-map-start',()=>{resetIntent(true);actionEpoch++;mapBusy=true;state={status:'stopped'};render();});
     window.addEventListener('rover-map-end',()=>{mapBusy=false;loadCases();});
     window.addEventListener('rover-occupancy-status',event=>{
         const message = event.detail.message;

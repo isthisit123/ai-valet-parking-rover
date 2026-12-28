@@ -60,8 +60,7 @@ class HttpMapServerTest(unittest.TestCase):
         self.start_server(marker_layout=layout)
         camera_headers = {"X-Source-Type": "webcam", "X-Camera-Session": "measured-camera",
                           "X-Source-Width": "1280", "X-Source-Height": "720",
-                          "X-Rover-Camera-Position": json.dumps({"camera_position_cm": [53, 151.7, 111.5],
-                                                                "marker_height_cm": 10.5})}
+                          "X-Rover-Camera-Position": json.dumps({"camera_position_cm": [53, 151.7, 111.5]})}
         with self.post(body, headers=camera_headers) as response:
             report = json.load(response)
         world = report["world_calibration"]
@@ -71,6 +70,7 @@ class HttpMapServerTest(unittest.TestCase):
         folder = Path(report['output_directory'])
         settings = load_camera_position(folder)
         self.assertEqual(settings['camera_position_cm'], [53, 151.7, 111.5])
+        self.assertEqual(settings['marker_height_cm'], 12.0)
         converter = CapturePose(folder, camera_position_cm=settings['camera_position_cm'],
                                 marker_height_cm=settings['marker_height_cm'])
         np.testing.assert_array_equal(converter.camera_position, [53, 151.7, 111.5])
@@ -105,7 +105,7 @@ class HttpMapServerTest(unittest.TestCase):
 
     def test_invalid_web_camera_coordinates_are_rejected_before_map_generation(self):
         body = DEFAULT_MAP.image_path.read_bytes()
-        cases = ['invalid json', '[]', json.dumps({'camera_position_cm': [53, 151.7, 10.5]}),
+        cases = ['invalid json', '[]', json.dumps({'camera_position_cm': [53, 151.7, 12]}),
                  json.dumps({'camera_position_cm': [53, True, 111.5]}),
                  json.dumps({'camera_position_cm': [53, 151.7, float('nan')]}),
                  json.dumps({'camera_position_cm': [53, 151.7, 111.5], 'marker_height_cm': -1})]

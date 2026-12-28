@@ -19,6 +19,7 @@ from src.rover_control.pose_sender import PoseUnavailable
 class Converter:
     def __init__(self, *, invalid_map=False):
         self.invalid_map, self.last_capture = invalid_map, -1
+        self.marker_id = 7
 
     def require_current(self):
         if self.invalid_map:
@@ -30,6 +31,8 @@ class Converter:
             raise PoseUnavailable(status)
         if status != 'detected':
             raise ValueError('마커 ID 중복')
+        if observation['rover']['id'] != self.marker_id:
+            raise ValueError('마커 ID 불일치')
         captured = observation['captured_monotonic_s']
         if captured <= self.last_capture:
             return None
@@ -38,7 +41,7 @@ class Converter:
 
 
 class WebStartupTest(unittest.TestCase):
-    def feed(self, states, *, repeat=False, invalid_map=False):
+    def feed(self, states, *, repeat=False, invalid_map=False, marker_id=7):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         settings = folder / 'settings.json'
         settings.write_text('{}')
@@ -52,6 +55,8 @@ class WebStartupTest(unittest.TestCase):
         def read(path):
             if feed.transport_lost.is_set():
                 raise WebTransportUnavailable('응답 연결 단절')
+            if path == '/api/aruco-config':
+                return {'marker_id': marker_id}
             if path == '/api/parking-occupancy':
                 return {'age_seconds': 0.01}
             feed.pose_reads += 1
@@ -59,12 +64,23 @@ class WebStartupTest(unittest.TestCase):
             if isinstance(status, Exception):
                 raise status
             return {'tracking_status': status, 'detection_status': 'detected' if status == 'stale' else status,
-                    'frame_id': feed.pose_reads,
+                    'frame_id': feed.pose_reads, 'rover': {'id': marker_id},
                     'captured_monotonic_s': first_stamp if repeat else time.monotonic(),
                     'x_cm': 20, 'y_cm': 20, 'heading_deg': 90, 'arrival_test': {}}
 
         feed.read = read
         return feed
+
+    def test_web_server_marker_id_is_used_for_the_first_pose(self):
+        feed = self.feed(['detected'], marker_id=6)
+        result = feed.start(timeout=1)
+        self.assertEqual(result['pose']['rover']['id'], 6)
+
+    def test_invalid_web_server_marker_id_blocks_startup(self):
+        feed = self.feed(['detected'], marker_id=True)
+        with self.assertRaisesRegex(RuntimeError, '마커 ID가 올바르지 않습니다'):
+            feed.start(timeout=1)
+        self.assertEqual(feed.pose_reads, 0)
 
     def test_loss_and_staleness_before_first_pose_are_retried(self):
         feed = self.feed(['not_started', 'lost', 'stale', 'detected', 'detected', 'detected'])

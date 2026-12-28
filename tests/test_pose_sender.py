@@ -144,7 +144,7 @@ class PoseSenderTest(unittest.TestCase):
                     angle = np.deg2rad(heading)
                     forward = np.array([np.cos(angle), np.sin(angle), 0])
                     right = np.array([-forward[1], forward[0], 0])
-                    center = np.array([*axle, 10.5])
+                    center = np.array([*axle, 12.0])
                     corners = [center - 2 * forward - 2 * right, center + 2 * forward - 2 * right,
                                center + 2 * forward + 2 * right, center - 2 * forward + 2 * right]
                     observation = self.observation()
@@ -153,7 +153,7 @@ class PoseSenderTest(unittest.TestCase):
                     np.testing.assert_allclose([corrected['x_cm'], corrected['y_cm']], axle, atol=0.001)
                     self.assertLess(abs((corrected['heading_deg'] - heading + 180) % 360 - 180), 0.001)
                     self.assertTrue(corrected['height_correction_applied'])
-                    self.assertEqual(corrected['marker_height_cm'], 10.5)
+                    self.assertEqual(corrected['marker_height_cm'], 12.0)
                     self.assertEqual(corrected['position_reference'], 'height_corrected_marker_with_offset')
                     raw = CapturePose(self.folder).convert(observation)
                     self.assertGreater(np.linalg.norm(np.array([raw['x_cm'], raw['y_cm']]) - axle), 1)
@@ -181,13 +181,13 @@ class PoseSenderTest(unittest.TestCase):
             self.assertEqual(main(), 0)
             converter = stream.call_args.args[0]
             np.testing.assert_array_equal(converter.camera_position, [50, -70, 110])
-            self.assertEqual(converter.marker_height, 10.5)
+            self.assertEqual(converter.marker_height, 12.0)
             self.assertEqual(converter.offset, (0, 0))
             self.assertIn('중심 오프셋: 전방 0 cm / 오른쪽 0 cm', output.getvalue())
             self.assertIn('높이 보정 적용', output.getvalue())
 
     def test_saved_camera_measurements_are_reused_only_for_the_same_capture(self):
-        converter = CapturePose(self.folder, camera_position_cm=[53, 151.7, 111.5])
+        converter = CapturePose(self.folder, camera_position_cm=[53, 151.7, 111.5], marker_height_cm=10.5)
         save_camera_position(converter)
         self.assertEqual(load_camera_position(self.folder)['camera_position_cm'], [53, 151.7, 111.5])
         path = self.folder / 'world/camera_position.json'

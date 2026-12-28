@@ -6,12 +6,16 @@ const path = require('node:path');
 
 async function fixture() {
     const elements = [], timers = [], requests = [], drawing = [], contexts = [];
+    const events = {};
     let state = {status: 'idle'};
+    let intentResponse;
     let clock = 10;
     const catalog = {ready: true, capture_id: 'map-capture', map_image_sha256: 'hash', image_size_px: [400, 400],
-        occupancy: {fresh: true}, cases: [{case_id: '03_exit', available: true, parking_space_id: 'space_5', goal_px: [260, 200]}],
+        occupancy: {fresh: true}, cases: [{case_id: '03_exit', available: true, parking_space_id: 'space_5', goal_px: [260, 200]},
+            {case_id: '02_accessible', available: true, parking_space_id: 'space_3'}],
         spaces: [{parking_space_id: 'space_4', status: 'occupied', type: 'normal'},
-                 {parking_space_id: 'space_5', status: 'free', type: 'normal'}]};
+                 {parking_space_id: 'space_5', status: 'free', type: 'normal'},
+                 {parking_space_id: 'space_3', status: 'free', type: 'accessible'}]};
     function createElement(tag) {
         const e = {tag, value: '', style: {}, children: [], listeners: {}, replaceCount: 0,
             append(...items) {this.children.push(...items);}, replaceChildren() {this.children = []; this.replaceCount++;},
@@ -25,15 +29,16 @@ async function fixture() {
         elements.push(e); return e;
     }
     const context = {document: {createElement, createTextNode: text => ({textContent: text}), body: createElement('body')},
-        window: {addEventListener() {}}, performance: {now: () => clock},
+        window: {addEventListener(name, callback) {events[name] = callback;}}, performance: {now: () => clock},
         Image: class {set src(value) {queueMicrotask(() => this.onload());}},
         setTimeout: callback => timers.push(callback),
         fetch: async (url, options) => {
             const data = options?.body ? JSON.parse(options.body) : null;
             requests.push({url, data});
             if (url === '/api/arrival-tests') return {ok: true, json: async () => catalog};
+            if (url === '/api/parking-intent') return await intentResponse;
             if (url.endsWith('/stop')) state = {status: 'stopped'};
-            if (url.endsWith('/start')) state = {...state, status: 'waiting_for_tracking', case_id: '03_exit',
+            if (url.endsWith('/start')) state = {...state, status: 'waiting_for_tracking', case_id: data.case_id,
                 parking_space_id: data.parking_space_id || 'space_5', goal_px: [260, 200], radius_px: 15,
                 guidance_available: false};
             return {ok: true, json: async () => state};
@@ -46,8 +51,52 @@ async function fixture() {
     await new Promise(resolve => setImmediate(resolve));
     return {catalog, requests, drawing, contexts, timers, cases, spaces, elements, context, tick: value => {clock = value;},
         status: elements.find(e => e.tag === 'pre'), start: elements.find(e => e.textContent === '테스트 시작'),
-        setState: next => {state = next;}};
+        intentInput: elements.find(e => e.type === 'text'), interpret: elements.find(e => e.textContent === '조건 해석'),
+        applyIntent: elements.find(e => e.tag === 'button' && e.hidden), intentStatus: elements.find(e => e.role === 'status'),
+        events, setIntentResponse: next => {intentResponse = next;}, setState: next => {state = next;}};
 }
+
+test('natural language previews a slot and requires explicit apply and existing start', async () => {
+    const f = await fixture();
+    f.setIntentResponse({ok: true, json: async () => ({status: 'matched', case_id: '02_accessible',
+        parking_space_id: 'space_3', parking_type: 'accessible', capture_id: 'map-capture'})});
+    f.intentInput.value = 'P3에 주차해 줘';
+    f.intentInput.listeners.input();
+    await f.interpret.listeners.click();
+    assert.deepEqual(f.requests.find(item => item.url === '/api/parking-intent').data,
+        {text: 'P3에 주차해 줘', capture_id: 'map-capture'});
+    assert.match(f.intentStatus.textContent, /P3 직접 지정 · 장애인석/);
+    assert.equal(f.applyIntent.textContent, '장애인석임을 확인하고 적용');
+    assert.equal(f.cases.value, '03_exit');
+    assert.equal(f.start.disabled, true);
+    f.applyIntent.listeners.click();
+    assert.equal(f.cases.value, '02_accessible');
+    assert.equal(f.spaces.value, 'space_3');
+    assert.equal(f.start.disabled, false);
+    assert.equal(f.requests.filter(item => item.url.endsWith('/start')).length, 0);
+    await f.start.listeners.click();
+    assert.equal(f.requests.find(item => item.url.endsWith('/start')).data.parking_space_id, 'space_3');
+});
+
+test('provider failure keeps manual selection and map regeneration discards a pending interpretation', async () => {
+    const f = await fixture();
+    f.intentInput.value = '가까운 데로';
+    f.intentInput.listeners.input();
+    f.setIntentResponse({ok: false, json: async () => ({error: 'Mindlogic 연결 실패'})});
+    await f.interpret.listeners.click();
+    assert.match(f.intentStatus.textContent, /연결 실패/);
+    assert.equal(f.cases.value, '03_exit');
+    assert.equal(f.start.disabled, false);
+    let resolveResponse;
+    f.setIntentResponse(new Promise(resolve => {resolveResponse = resolve;}));
+    const pending = f.interpret.listeners.click();
+    f.events['rover-map-start']();
+    resolveResponse({ok: true, json: async () => ({status: 'matched', case_id: '03_exit',
+        parking_space_id: null, parking_type: 'normal', capture_id: 'map-capture'})});
+    await pending;
+    assert.equal(f.applyIntent.hidden, true);
+    assert.equal(f.start.disabled, true);
+});
 
 test('occupied manual destination disables start and explains why', async () => {
     const f = await fixture();

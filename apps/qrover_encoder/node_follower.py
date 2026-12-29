@@ -18,6 +18,8 @@ START_RADIUS_CM = 3.0
 IDENTITY_KEYS = ("map_image_sha256", "id_assignment_revision")
 POSE_AGE = 0.20
 ROVER_REPLY_TIMEOUT_S = 1.5
+# 수신기의 2초 Bridge 대기 뒤에 오는 정지 확인이나 오류를 받을 여유.
+ROVER_STOP_REPLY_TIMEOUT_S = 2.5
 GOAL_CM = 2.0
 CORNER_CM = 1.0
 MAX_TRACK_ERROR_CM = 2.0
@@ -202,7 +204,7 @@ class Rover:
             raise
 
     def _request(self, kind, **kwargs):
-        timeout = ROVER_REPLY_TIMEOUT_S
+        timeout = ROVER_STOP_REPLY_TIMEOUT_S if kind == 'stop' else ROVER_REPLY_TIMEOUT_S
         self.seq += 1
         deadline = time.monotonic()+timeout
         self.sock.settimeout(timeout)
@@ -229,7 +231,7 @@ class Rover:
             raise ValueError('invalid reply')
         if reply['state'] < 0:
             code = reply['state']
-            details = {-4: '전방 ToF 장애물 감지', -5: '전방 ToF 거리 측정 무효 또는 만료 (150ms)'}
+            details = {-4: '전방 ToF 장애물 감지', -5: '전방 ToF 초기화 실패 또는 거리 측정 무효·만료 (150ms)'}
             self.sock.close()
             raise MCUFault(f"MCU fault {code} ({kind}): {details.get(code, '엔코더 수신 앱의 고장 코드 확인')}")
         return reply['state']

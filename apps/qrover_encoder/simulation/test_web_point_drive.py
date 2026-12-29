@@ -307,7 +307,9 @@ class SavedCaptureTests(unittest.TestCase):
                 self.assertEqual([k for k, _, _ in replay.commands[-2:]], ['stop', 'arrived'])
 
     def test_large_disturbance_and_tracking_loss_resume_in_same_drive(self):
-        replay = Replay(self.state, self.origin)
+        entrance = next(region for region in self.semantic['regions'] if region['id'] == 'entrance')
+        start = self.roads.to_world([entrance['center']])[0]
+        replay = Replay(self.state, start)
         deviations = []
         def disturb():
             if len(replay.model.jobs) == 5:
@@ -315,9 +317,14 @@ class SavedCaptureTests(unittest.TestCase):
                 a, b = path.points[path.index-1:path.index+1]
                 dx, dy = b[0]-a[0], b[1]-a[1]
                 length = math.hypot(dx, dy)
-                replay.model.x -= 10 * dy / length
-                replay.model.y += 10 * dx / length
-                deviations.append(segment_distance((replay.model.x, replay.model.y), a, b))
+                candidates = [(replay.model.x - side * 10 * dy / length,
+                               replay.model.y + side * 10 * dx / length) for side in (1, -1)]
+                # 이탈 후 인접 구간에 합류하지 않도록 전체 경로와의 거리가 큰 쪽을 고른다.
+                gaps = [min(segment_distance(point, start, end) for start, end in zip(path.points, path.points[1:]))
+                        for point in candidates]
+                deviation, point = max(zip(gaps, candidates))
+                replay.model.x, replay.model.y = point
+                deviations.append(deviation)
         def lose():
             if len(replay.model.jobs) == 11 and not replay.loss_count:
                 replay.loss_count = 1
@@ -325,7 +332,7 @@ class SavedCaptureTests(unittest.TestCase):
         replay.on_finish, replay.on_step = disturb, lose
         plans = self.run_cli(replay, True)
         self.assertGreater(deviations[0], 5)
-        self.assertNotEqual(plans[0].points[0], self.origin)  # 이탈 위치에서 같은 목적지로 다시 탐색
+        self.assertNotEqual(plans[0].points[0], start)  # 이탈 위치에서 같은 목적지로 다시 탐색
         self.assertTrue(any(k == 'stop' and p is not None and t < replay.loss_until
                             for k, t, p in replay.commands))
         self.assertTrue(any(k == 'step' and t > replay.loss_until for k, t, _ in replay.commands))

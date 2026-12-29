@@ -21,7 +21,8 @@ for repository in (ROOT.parent / 'ai-valet-parking-rover', ROOT.parents[1]):
         break
 from node_follower import MCUFault, Rover
 from receiver_source import read_receiver
-from web_drive import (RouteChanged, WebFeed, braked_work, check_revision, default_repo, drive_web,
+from web_drive import (TOF_SAMPLE_WAIT, TOF_WAIT, TOF_WAIT_MESSAGES, RouteChanged, WebFeed, braked_work,
+                       check_revision, default_repo, drive_web,
                        make_plan, route_key, validate_guidance)
 from web_navigation import RoadMap
 
@@ -111,6 +112,93 @@ class WebDriveTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertEqual([c.args[0] for c in bridge.call_args_list], ['timed_step', 'encoder_stop'])
 
+    def test_tof_wait_keeps_receiver_connected_and_resumes_with_new_pose_or_stops_on_web_stop(self):
+        receiver = ModuleType('receiver')
+        exec(compile(read_receiver('python/main.py'), 'receiver.py', 'exec'), receiver.__dict__)
+        cases = [(trigger, wait_status) for wait_status in (TOF_WAIT, TOF_SAMPLE_WAIT)
+                 for trigger in ('step', 'poll', 'quick_poll', 'web_stop')]
+        for trigger, wait_status in cases:
+            with self.subTest(trigger=trigger, wait_status=wait_status):
+                clock = SimpleNamespace(now=100.0, limit=103.0)
+                def sleep(seconds):
+                    clock.now += seconds
+                    self.assertLess(clock.now, clock.limit)
+                clock.monotonic = lambda: clock.now
+                clock.sleep = sleep
+                phase = SimpleNamespace(steps=[], polls=0, held_at=None, clear_at=None, web_stopped=False)
+                path = MagicMock(radius=2)
+                path.arrived.side_effect = lambda pose: len(phase.steps) == 2
+                path.encoder_action.return_value = (1, 3)
+                def current():
+                    stamp = clock.now - 0.01
+                    if phase.clear_at is not None and clock.now < phase.clear_at + 0.06:
+                        stamp = phase.clear_at - 0.01
+                    lost = trigger == 'poll' and phase.held_at is not None and phase.clear_at is None
+                    return dict(state=dict(state(), status='stopped' if phase.web_stopped else 'running'),
+                                occupancy=occupancy(), loss_count=0,
+                                pose=None if lost else dict(x_cm=20, y_cm=20, heading_deg=90, captured_monotonic_s=stamp))
+                feed = MagicMock()
+                feed.current.side_effect = current
+                calls, errors = [], []
+                def bridge(name, *args, timeout):
+                    calls.append(name)
+                    if name == 'encoder_step':
+                        phase.steps.append(clock.now)
+                        if len(phase.steps) == 1:
+                            return 1 if trigger in ('poll', 'quick_poll') else wait_status
+                        self.assertIsNotNone(phase.clear_at)
+                        return 1
+                    if name == 'encoder_poll':
+                        phase.polls += 1
+                        if trigger == 'web_stop':
+                            phase.web_stopped = True
+                        if phase.polls <= (1 if trigger == 'quick_poll' else 3):
+                            if phase.held_at is None:
+                                phase.held_at = clock.now
+                            return wait_status
+                        if phase.clear_at is None:
+                            phase.clear_at = clock.now
+                    return 0
+                with socket.create_server(('127.0.0.1', 0)) as listener:
+                    def serve():
+                        with listener.accept()[0] as connection:
+                            try:
+                                receiver.serve(connection, bridge)
+                            except Exception as error:
+                                errors.append(error)
+                    thread = threading.Thread(target=serve, daemon=True)
+                    thread.start()
+                    rover = Rover(*listener.getsockname())
+                    try:
+                        with patch('web_drive.time', clock):
+                            args = (feed, rover, None, current(), path, 15, IDENTITY)
+                            options = dict(encoder_drive=True, log=MagicMock())
+                            if trigger == 'web_stop':
+                                with self.assertRaisesRegex(RuntimeError, '웹 경로 안내가 중단'):
+                                    drive_web(*args, **options)
+                            else:
+                                drive_web(*args, **options)
+                    finally:
+                        rover.close()
+                        thread.join(1)
+                self.assertFalse(thread.is_alive())
+                self.assertFalse(errors)
+                options['log'].assert_any_call(TOF_WAIT_MESSAGES[wait_status], flush=True)
+                if trigger == 'web_stop':
+                    self.assertEqual(len(phase.steps), 1)
+                    self.assertIn('encoder_stop', calls)
+                    self.assertNotIn('rover_arrived', calls)
+                else:
+                    self.assertEqual(len(phase.steps), 2)
+                    self.assertGreaterEqual(phase.steps[1], phase.clear_at + 0.06)
+                    self.assertLess(phase.steps[1], phase.clear_at + 0.20)
+                    if trigger in ('poll', 'quick_poll'):
+                        self.assertGreaterEqual(phase.steps[1], phase.held_at + 0.20)
+                    next_step = calls.index('encoder_step', 1)
+                    self.assertGreaterEqual(next_step, 3)
+                    self.assertEqual(calls[1:next_step], ['encoder_poll'] * (next_step - 1))
+                    self.assertEqual(calls.count('rover_arrived'), 1)
+
     def test_failed_brake_does_not_mask_web_stop(self):
         initial = dict(state=state(), occupancy=occupancy(), pose={}, loss_count=0)
         feed, rover = MagicMock(), MagicMock()
@@ -119,6 +207,40 @@ class WebDriveTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, '웹 경로 안내가 중단'):
             drive_web(feed, rover, None, initial, None, 15, IDENTITY)
         rover.request.assert_called_once_with('stop')
+
+    def test_short_web_disconnect_brakes_and_requires_a_post_brake_frame(self):
+        clock = SimpleNamespace(now=100.0)
+        clock.monotonic = lambda: clock.now
+        def sleep(seconds):
+            clock.now += seconds
+            self.assertLess(clock.now, 103.0)
+        clock.sleep = sleep
+        calls = []
+        path = MagicMock(radius=2)
+        path.encoder_action.return_value = (1, 3)
+        path.arrived.side_effect = lambda pose: sum(kind == 'step' for kind, _ in calls) == 2
+        feed, rover = MagicMock(), MagicMock()
+        def current():
+            interrupted = 100.03 <= clock.now < 100.26
+            # 전송은 복구됐지만 카메라가 제동 전에 찍은 관측을 다시 보낼 수 있다.
+            stamp = 100.01 if 100.26 <= clock.now < 100.39 else clock.now - 0.01
+            pose = None if interrupted else dict(x_cm=20, y_cm=20, heading_deg=90, captured_monotonic_s=stamp)
+            return dict(state=state(), occupancy=occupancy(), loss_count=int(clock.now >= 100.03),
+                        pose=pose, pose_reason='응답 대기 시간 초과', transport_interrupted=interrupted)
+        def request(kind, **kwargs):
+            calls.append((kind, clock.now))
+            return int(kind == 'step')
+        feed.current.side_effect = current
+        rover.request.side_effect = request
+        log = MagicMock()
+        with patch('web_drive.time', clock):
+            drive_web(feed, rover, None, current(), path, 15, IDENTITY, encoder_drive=True, log=log)
+        steps = [now for kind, now in calls if kind == 'step']
+        stops = [now for kind, now in calls if kind == 'stop']
+        self.assertEqual(len(steps), 2)
+        self.assertLess(stops[0], 100.26)
+        self.assertGreaterEqual(steps[1], 100.39)
+        log.assert_any_call('웹 응답 대기: 응답 대기 시간 초과. 제동 유지.', flush=True)
 
     def test_repository_location_is_independent_of_clone_folder_name(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -208,11 +330,13 @@ class WebDriveTests(unittest.TestCase):
             validate_guidance(bundle['state'], bundle['occupancy'], IDENTITY, 'capture')
 
     def test_preflight_keeps_idle_connection_alive(self):
-        rover = MagicMock()
-        rover.request.return_value = 0
-        braked_work(rover, lambda: time.sleep(0.12))
-        self.assertGreaterEqual(rover.request.call_count, 2)
-        self.assertTrue(all(call.args == ('poll',) for call in rover.request.call_args_list))
+        for state in (0, TOF_WAIT, TOF_SAMPLE_WAIT):
+            with self.subTest(state=state):
+                rover = MagicMock()
+                rover.request.return_value = state
+                braked_work(rover, lambda: time.sleep(0.12))
+                self.assertGreaterEqual(rover.request.call_count, 2)
+                self.assertTrue(all(call.args == ('poll',) for call in rover.request.call_args_list))
 
     def test_preflight_joins_pending_heartbeat_within_board_reply_timeout(self):
         rover = MagicMock()

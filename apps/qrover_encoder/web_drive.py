@@ -25,9 +25,16 @@ WEB_TTL_S = 0.20
 STARTUP_WAIT_S = 10.0
 STARTUP_HTTP_TIMEOUT_S = 0.50
 CONTROL_HTTP_TIMEOUT_S = 0.12
+CONTROL_TRANSPORT_RECOVERY_S = 1.0
 MCU_BRAKE_S = 0.20
 POLL_PERIOD_S = 0.04
 MCU_POLL_S = 0.10
+TOF_WAIT = 2
+TOF_SAMPLE_WAIT = 3
+TOF_WAIT_MESSAGES = {
+    TOF_WAIT: '전방 장애물 감지: 제동 상태에서 장애물이 사라지기를 기다립니다.',
+    TOF_SAMPLE_WAIT: 'ToF 거리 미확인: 제동 상태에서 유효한 측정값을 기다립니다.',
+}
 
 
 class RouteChanged(RuntimeError):
@@ -35,7 +42,7 @@ class RouteChanged(RuntimeError):
 
 
 class WebTransportUnavailable(ConnectionError):
-    """응답 단절·소켓 타임아웃. 시작 대기에서만 재시도할 수 있는 통신 실패."""
+    """HTTP 응답 단절 또는 소켓 시간 초과."""
 
 
 def route_key(state):
@@ -110,6 +117,7 @@ class WebFeed:
             from src.rover_control.pose_sender import PoseUnavailable
 
             marker_id = None
+            transport_lost_at = None
             while not self.done.is_set():
                 started = time.monotonic()
                 self.converter.require_current()
@@ -125,13 +133,26 @@ class WebFeed:
                     observation = self.read('/api/rover-pose')
                 except WebTransportUnavailable as error:
                     with self.lock:
-                        if self.startup_complete:
-                            raise
-                        self.latest = self.last_pose = None
+                        self.last_pose = None
                         self.pending_reason = str(error)
+                        if self.startup_complete:
+                            now = time.monotonic()
+                            if transport_lost_at is None:
+                                transport_lost_at = now
+                                self.loss_count += 1
+                                # 마지막 점유의 관측 시각은 유지하고, 주행용 위치는 즉시 폐기한다.
+                                self.latest.update(pose=None, loss_count=self.loss_count, transport_interrupted=True)
+                            elif now - transport_lost_at >= CONTROL_TRANSPORT_RECOVERY_S:
+                                raise
+                        else:
+                            self.latest = None
                     self.ready.set()
                     self.done.wait(0.05)
                     continue
+                if transport_lost_at is not None:
+                    if time.monotonic() - transport_lost_at >= CONTROL_TRANSPORT_RECOVERY_S:
+                        raise WebTransportUnavailable(self.pending_reason)
+                    transport_lost_at = None
                 try:
                     pose = self.converter.convert(observation)
                 except PoseUnavailable as error:
@@ -149,7 +170,7 @@ class WebFeed:
                 self.ready.set()
                 self.done.wait(max(0, 0.02 - (time.monotonic() - started)))
         except Exception as error:
-            # 지도·카메라 오류와 주행 중 통신 오류는 종료 상태로 유지한다.
+            # 지도·카메라 오류와 복구 기한을 넘긴 통신 오류는 종료 상태로 유지한다.
             with self.lock:
                 self.error = error
             self.ready.set()
@@ -228,7 +249,8 @@ def braked_work(rover, work):
     def heartbeat():
         try:
             while not done.is_set():
-                if rover.request('poll') != 0:
+                status = rover.request('poll')
+                if status != 0 and status not in TOF_WAIT_MESSAGES:
                     raise RuntimeError('경로 검사 중 MCU가 제동 상태가 아닙니다.')
                 done.wait(MCU_POLL_S)
         except Exception as error:
@@ -262,7 +284,8 @@ def drive_web(feed, rover, roads, bundle, path, width, identity, *, encoder_driv
     expected = route_key(bundle['state'])
     capture_id = expected[0]
     active = paused = rebuild = False
-    last_command_frame = motion_ended = -math.inf
+    tof_wait = None
+    last_command_frame = motion_ended = tof_cleared_at = -math.inf
     loss_count = bundle['loss_count']
     deadline = math.inf
     last_wait_log = last_action_log = -math.inf
@@ -284,16 +307,17 @@ def drive_web(feed, rover, roads, bundle, path, width, identity, *, encoder_driv
             pose = bundle['pose']
             lost = pose is None or bundle['state'].get('guidance_available') is not True
             if lost or bundle['loss_count'] != loss_count:
-                if not paused:
+                if not paused and tof_wait is None:
                     brake(rover)
                     motion_ended = time.monotonic()
                 if time.monotonic() - last_wait_log >= 2:
                     reason = bundle.get('pose_reason', '새 관측 대기')
-                    log(f'마커 관측 대기: {reason}. 제동 유지.', flush=True)
+                    subject = '웹 응답 대기' if bundle.get('transport_interrupted') else '마커 관측 대기'
+                    log(f'{subject}: {reason}. 제동 유지.', flush=True)
                     last_wait_log = time.monotonic()
                 active, paused = False, True
                 loss_count = bundle['loss_count']
-            if not lost:
+            if not lost and tof_wait is None:
                 paused = False
                 if rebuild:
                     path = braked_work(rover, lambda: make_plan(bundle, roads, path.radius))
@@ -305,7 +329,7 @@ def drive_web(feed, rover, roads, bundle, path, width, identity, *, encoder_driv
                     break
 
             stamp = pose['captured_monotonic_s'] if not lost else -math.inf
-            if (not active and stamp > max(last_command_frame, motion_ended)
+            if (not active and tof_wait is None and stamp > max(last_command_frame, motion_ended, tof_cleared_at)
                     and time.monotonic() - motion_ended >= MCU_BRAKE_S):
                 action = path.encoder_action(pose, width) if encoder_drive else path.action(pose, width)
                 # 그래프 재탐색 사이 도착한 새 관측·중단·만료를 먼저 반영한다.
@@ -327,6 +351,11 @@ def drive_web(feed, rover, roads, bundle, path, width, identity, *, encoder_driv
                     accepted = rover.request('timed_step', mode=action[0], duration_ms=action[1])
                     amount = f'{action[1]}ms'
                     execution_timeout = action[1] / 1000 + 0.5
+                if accepted in TOF_WAIT_MESSAGES:
+                    tof_wait = accepted
+                    log(TOF_WAIT_MESSAGES[accepted], flush=True)
+                    next_poll = time.monotonic() + MCU_POLL_S
+                    continue
                 if accepted != 1:
                     raise RuntimeError('MCU가 모터 작업을 거부했습니다.')
                 reply_ms = (time.monotonic() - sent_at) * 1000
@@ -343,7 +372,18 @@ def drive_web(feed, rover, roads, bundle, path, width, identity, *, encoder_driv
             elif time.monotonic() >= next_poll:
                 state = rover.request('poll')
                 next_poll = time.monotonic() + MCU_POLL_S
-                if active and state == 0:
+                if state in TOF_WAIT_MESSAGES:
+                    if active:
+                        motion_ended = time.monotonic()
+                    if state != tof_wait:
+                        log(TOF_WAIT_MESSAGES[state], flush=True)
+                    active, tof_wait = False, state
+                elif tof_wait is not None and state == 0:
+                    tof_wait = None
+                    # 새 위치는 거리 확인 이후에 촬영해야 한다. 제동 시간은 실제 정지부터 센다.
+                    tof_cleared_at = time.monotonic()
+                    log('전방 거리 확인 완료: 새 ArUco 관측 대기.', flush=True)
+                elif active and state == 0:
                     active = False
                     motion_ended = time.monotonic()
                 elif active and (state != 1 or time.monotonic() >= deadline):

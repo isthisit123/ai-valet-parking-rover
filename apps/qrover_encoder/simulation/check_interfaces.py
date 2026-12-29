@@ -95,12 +95,12 @@ class ReceiverTests(unittest.TestCase):
         calls, errors = [], []
         def fake_bridge(name, *args, timeout):
             calls.append((name, *args))
+            if name == 'encoder_stop' and stop_delay:
+                time.sleep(stop_delay)
             if bridge_failure and name in ('encoder_poll', 'encoder_stop'):
                 raise TimeoutError('simulated Bridge timeout')
             if name == 'timed_step' and delay:
                 time.sleep(delay)
-            if name == 'encoder_stop' and stop_delay:
-                time.sleep(stop_delay)
             return {"encoder_step": 1, "timed_step": 1, "encoder_poll": fault, "encoder_stop": 0}[name]
         def run():
             with listener.accept()[0] as sock:
@@ -153,6 +153,25 @@ class ReceiverTests(unittest.TestCase):
         self.assertFalse(thread.is_alive())
         self.assertFalse(errors)
         self.assertEqual(calls, [('encoder_stop',), ('timed_step', 2, 120), ('encoder_stop',)])
+
+    def test_stop_accepts_acknowledgement_past_the_motion_deadline(self):
+        client, thread, calls, errors = self.wire(stop_delay=1.7)
+        self.assertEqual(client.request('stop'), 0)
+        client.sock.close()
+        thread.join(2.5)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(errors)
+        self.assertEqual(calls, [('encoder_stop',), ('encoder_stop',)])
+
+    def test_stop_reports_the_bridge_timeout_as_an_error(self):
+        client, thread, calls, errors = self.wire(stop_delay=2.0, bridge_failure=True)
+        with self.assertRaisesRegex(RuntimeError, '보드 내부 통신 중단: MCU Bridge encoder_stop'):
+            client.request('stop')
+        self.assertEqual(client.sock.fileno(), -1)
+        thread.join(2.5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(calls, [('encoder_stop',), ('encoder_stop',)])
+        self.assertIsInstance(errors[0], receiver.MCUBridgeUnavailable)
 
     def test_bridge_timeout_is_reported_without_masking_it_with_stop_failure(self):
         client, thread, calls, errors = self.wire(bridge_failure=True)

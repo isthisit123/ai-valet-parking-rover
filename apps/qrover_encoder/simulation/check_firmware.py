@@ -46,15 +46,42 @@ inline MockBridge Bridge;
 struct MockMonitor{void begin(){} template<class T>void print(T){} template<class T>void println(T){}};
 inline MockMonitor Monitor;
 '''
+WIRE = r'''
+#pragma once
+#include <cstddef>
+#include <cstdint>
+inline int tofReadCalls=0,mockRange=500,mockDeviceStatus=11,mockI2cStatus=0;
+inline bool sampleReady=true;
+struct MockWire {
+ int reg=0,index=0;
+ void begin(){}
+ void beginTransmission(uint8_t){}
+ void write(uint8_t value){reg=value;}
+ int endTransmission(){return mockI2cStatus;}
+ size_t requestFrom(uint8_t,size_t count,bool){index=0;if(reg==0x13)++tofReadCalls;return count;}
+ int read(){
+  int byte=index++;
+  if(reg==0xc0)return 0xee;
+  if(reg==0x13)return sampleReady ? 1 : 0;
+  if(byte==0)return mockDeviceStatus<<3;
+  if(byte==10)return mockRange>>8;
+  if(byte==11)return mockRange&0xff;
+  return 0;
+ }
+};
+inline MockWire Wire;
+'''
 TOF = r'''
 #pragma once
-#define VL53L0X_ERROR_NONE 0
-inline int tofBeginCalls=0,tofReadCalls=0;
-struct Adafruit_VL53L0X{
- int Status=0;
- bool begin(){++tofBeginCalls;return true;} bool startRangeContinuous(int){return true;}
- bool isRangeComplete(){++tofReadCalls;return true;} int readRangeResult(){return 500;}
- int readRangeStatus(){return 0;}
+inline int tofBeginCalls=0,tofPeriodMs=0;
+struct VL53L0X {
+ enum { RESULT_INTERRUPT_STATUS=0x13,RESULT_RANGE_STATUS=0x14,
+        SYSTEM_INTERRUPT_CLEAR=0x0b,IDENTIFICATION_MODEL_ID=0xc0 };
+ int last_status=0;
+ void setTimeout(int){}
+ bool init(){++tofBeginCalls;return true;}
+ void startContinuous(int period){tofPeriodMs=period;}
+ void writeReg(int,int){sampleReady=false;}
 };
 '''
 HARNESS = r'''
@@ -65,14 +92,22 @@ int passed=0;
 void reset(){
  mockNow=1000;lc=rc=0;state=0;stoppedAt=0;
  mockMicros=1000000;lastLeftEdgeUs=lastRightEdgeUs=0;
- rangeValid=true;rangeAt=mockNow;rangeMM=500;
+ tofStarted=rangeValid=true;rangeAt=mockNow;rangeMM=500;
+ tofHold=0;tofClearSamples=0;pollAt=0;mockI2cStatus=0;
  mode=goal=0;controlAt=0;motors(0,0);
+}
+void rangeSample(int mm,int status=11,unsigned long interval=50){
+ mockNow+=interval;mockRange=mm;mockDeviceStatus=status;sampleReady=true;rangePoll();
 }
 bool braked(){return outputs[LI1]==255&&outputs[LI2]==255&&outputs[RI1]==255&&outputs[RI2]==255;}
 int leftPower(){return (outputs[LI1]-outputs[LI2])*LEFT_FORWARD_SIGN;}
 int rightPower(){return (outputs[RI1]-outputs[RI2])*RIGHT_FORWARD_SIGN;}
 int main(){
- setup();CHECK(tofBeginCalls==ROVER_TOF_ENABLED);CHECK(interruptCalls==2);
+ setup();CHECK(tofBeginCalls==0);CHECK(interruptCalls==2);
+ CHECK(roverStop()==0);mockNow+=249;startTofAfterStop();CHECK(tofBeginCalls==0);
+ CHECK(roverPoll()==(ROVER_TOF_ENABLED ? TOF_SAMPLE_WAIT : 0));
+ mockNow++;startTofAfterStop();CHECK(tofBeginCalls==ROVER_TOF_ENABLED);
+ CHECK(tofPeriodMs==(ROVER_TOF_ENABLED ? 50 : 0));
  CHECK(outputs[BUZZER_PIN]==LOW);
  reset();CHECK(roverArrived()==0&&braked()&&outputs[BUZZER_PIN]==HIGH);
  mockNow+=119;updateArrivalBeep();CHECK(outputs[BUZZER_PIN]==HIGH);
@@ -89,9 +124,34 @@ int main(){
  reset();roverStep(1,5);mockNow+=HEARTBEAT_MS+1;rangeAt=mockNow;control();CHECK(state==-3&&braked());
  CHECK(roverStop()==-3);CHECK(roverStep(1,1)==-3);
 #if ROVER_TOF_ENABLED
- reset();roverStep(1,5);rangeMM=120;control();CHECK(state==-4&&braked());
- reset();roverStep(1,5);mockNow+=150;control();CHECK(state==-5&&braked());
- reset();roverStep(1,5);rangeValid=false;control();CHECK(state==-5&&braked());
+ reset();CHECK(roverStep(1,5)==1);control();CHECK(!braked());
+ rangeSample(120);control();CHECK(state==0&&braked()&&roverPoll()==TOF_WAIT);
+ CHECK(roverStep(1,5)==TOF_WAIT&&braked());CHECK(roverStop()==0&&roverPoll()==TOF_WAIT);
+ rangeSample(150);rangeSample(160);CHECK(roverPoll()==TOF_WAIT);
+ rangeSample(149);CHECK(tofClearSamples==0);
+ rangeSample(150);rangeSample(160);rangeSample(0,4);CHECK(tofClearSamples==0&&roverPoll()==TOF_WAIT);
+ rangeSample(160);rangeSample(160);rangeSample(160,11,150);CHECK(tofClearSamples==1&&roverPoll()==TOF_WAIT);
+ rangeSample(150);CHECK(roverPoll()==TOF_WAIT);
+ rangeSample(150);CHECK(roverStep(1,5)==TOF_WAIT&&braked());
+ mockNow+=TOF_MAX_AGE_MS;CHECK(roverPoll()==TOF_WAIT&&braked());
+ rangeSample(150);rangeSample(150);rangeSample(150);CHECK(roverPoll()==0&&braked()&&state==0);
+ control();CHECK(braked());CHECK(roverStep(1,5)==1);control();CHECK(!braked());
+ reset();rangeSample(100);CHECK(roverStep(1,5)==TOF_WAIT&&braked());
+ mockNow+=TOF_MAX_AGE_MS;CHECK(roverPoll()==TOF_WAIT&&braked());
+ reset();CHECK(roverStep(1,5)==1);rangeSample(110);CHECK(roverPoll()==TOF_WAIT&&braked()&&state==0);
+ reset();CHECK(roverStep(1,5)==1);control();mockNow+=150;control();
+ CHECK(state==0&&braked()&&roverPoll()==TOF_SAMPLE_WAIT);
+ CHECK(roverStep(1,5)==TOF_SAMPLE_WAIT&&braked());
+ rangeSample(150);rangeSample(150);CHECK(roverPoll()==TOF_SAMPLE_WAIT);
+ rangeSample(65535,4);CHECK(roverPoll()==TOF_SAMPLE_WAIT&&braked());
+ rangeSample(160,11,5000);CHECK(roverPoll()==TOF_SAMPLE_WAIT);
+ rangeSample(150);CHECK(roverPoll()==TOF_SAMPLE_WAIT);
+ rangeSample(150);CHECK(roverPoll()==0&&braked()&&state==0);
+ CHECK(roverStep(1,5)==1);control();CHECK(!braked());
+ mockI2cStatus=2;rangeSample(160);control();CHECK(roverPoll()==TOF_SAMPLE_WAIT&&braked());
+ mockI2cStatus=0;rangeSample(100);CHECK(roverPoll()==TOF_WAIT&&braked());
+ reset();tofStarted=false;tofStartup=TofStartup::Attempted;
+ CHECK(roverPoll()==-5&&braked());CHECK(roverStep(1,5)==-5);
 #else
  reset();rangeValid=false;rangeAt=0;rangeMM=0;CHECK(roverStep(1,5)==1);
  control();CHECK(state==1&&!braked());CHECK(roverStop()==0&&braked());
@@ -161,7 +221,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='rover_firmware_') as temporary:
         folder = Path(temporary)
         for name, text in (('Arduino.h', ARDUINO), ('Arduino_RouterBridge.h', BRIDGE),
-                           ('Adafruit_VL53L0X.h', TOF), ('sketch.ino', read_receiver('sketch/sketch.ino')),
+                           ('Wire.h', WIRE), ('VL53L0X.h', TOF), ('sketch.ino', read_receiver('sketch/sketch.ino')),
                            ('test.cpp', HARNESS)):
             (folder / name).write_text(text, encoding='utf-8')
         if msvc:

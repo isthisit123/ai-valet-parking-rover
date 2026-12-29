@@ -6,7 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError, URLError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -157,11 +157,39 @@ class WebStartupTest(unittest.TestCase):
         self.assertFalse(feed.startup_complete)
         self.assertIsNone((feed.latest or {}).get("pose"))
 
-    def test_transport_failure_after_ready_remains_latched(self):
+    def test_transient_transport_failure_clears_pose_and_recovers_without_refreshing_old_occupancy(self):
+        feed = self.feed(['detected'])
+        first = feed.start(timeout=1)
+        feed.transport_lost.set()
+        deadline = time.monotonic() + 0.5
+        while not feed.current().get('transport_interrupted') and time.monotonic() < deadline:
+            time.sleep(0.01)
+        interrupted = feed.current()
+        self.assertTrue(interrupted['transport_interrupted'])
+        self.assertIsNone(interrupted['pose'])
+        self.assertEqual(interrupted['loss_count'], 1)
+        self.assertIn('응답 연결 단절', interrupted['pose_reason'])
+        time.sleep(0.07)
+        still_interrupted = feed.current()
+        self.assertIsNone(still_interrupted['pose'])
+        self.assertEqual(still_interrupted['requested_at'], interrupted['requested_at'])
+        self.assertGreater(still_interrupted['occupancy']['age_seconds'], interrupted['occupancy']['age_seconds'])
+
+        feed.transport_lost.clear()
+        deadline = time.monotonic() + 0.5
+        while feed.current()['pose'] is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        recovered = feed.current()
+        self.assertGreater(recovered['pose']['frame_id'], first['pose']['frame_id'])
+        self.assertFalse(recovered.get('transport_interrupted'))
+        self.assertEqual(recovered['loss_count'], 1)
+
+    def test_permanent_transport_failure_after_ready_remains_latched(self):
         feed = self.feed(['detected'])
         feed.start(timeout=1)
-        feed.transport_lost.set()
-        feed.thread.join(timeout=0.5)
+        with patch('web_drive.CONTROL_TRANSPORT_RECOVERY_S', 0.20):
+            feed.transport_lost.set()
+            feed.thread.join(timeout=0.8)
         self.assertFalse(feed.thread.is_alive())
         self.assertIsInstance(feed.error, WebTransportUnavailable)
         feed.transport_lost.clear()

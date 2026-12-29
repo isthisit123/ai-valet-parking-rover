@@ -78,3 +78,8 @@ $trackWidthCm = Read-Host '좌우 바퀴 중심 사이 거리(cm)'
 - [상세 실행·보정·개발자 검증](docs/RUN_GUIDE.md)
 - [시스템 설계와 기술 설명](docs/PRESENTATION_TECHNOLOGY.md)
 - [팀 통합 가이드](docs/TEAM_GUIDE.md) · [검증 기록](docs/ROADMAP.md)
+
+## 시연 영상
+
+1. [주차장 지도 생성](https://youtu.be/q-w5XM8kyVM)
+2. [로버 자율 주차 시연](https://youtu.be/3VzuHtHgJnM)

@@ -1,10 +1,10 @@
 # Q-ROVER 엔코더 웹 주행 — 최종 App Lab 버전
 
-실행 순서는 저장소 [README의 실행 순서](../../README.md#최종-버전-실행-순서--app-lab핫스팟웹캠-1번)를 따릅니다. 2026-11-25의 실물 주행 확인은 기본 수신 앱 기준입니다. ToF 대기·재개는 아래 모의 시험으로 확인했습니다.
+실행 순서는 저장소 [README의 실행 순서](../../README.md#실행-방법)를 따릅니다. 2026-11-25의 실물 주행 확인은 기본 수신 앱 기준입니다. ToF 대기·재개는 아래 모의 시험으로 확인했습니다.
 
 ## 앱 파일과 설정
 
-- `q_rover_encoder_receiver.zip`은 ToF를 끈 기본 앱입니다. VL53L0X를 장착한 로버는 `q_rover_encoder_receiver_tof_resume.zip`을 사용합니다. App Lab에서 기존 앱을 정지하고 알맞은 ZIP을 Import한 뒤 Run합니다. 업데이트된 `web_drive.py`를 기존 옵션으로 실행합니다.
+- VL53L0X를 장착한 로버는 [GitHub Releases의 ToF Recovery v2 ZIP](https://github.com/isthisit123/ai-valet-parking-rover/releases) 또는 저장소의 `q_rover_encoder_receiver_tof_resume.zip`을 사용합니다. `q_rover_encoder_receiver.zip`은 ToF 센서가 없는 로버용입니다. App Lab에서 기존 앱을 정지하고 알맞은 ZIP을 Import한 뒤 Run합니다.
 - 두 ZIP은 `q_rover_encoder_receiver/`의 같은 소스에서 생성합니다. ToF용 ZIP에는 ToF 활성화 플래그와 앱 이름을 적용합니다.
 - 보드는 Arduino UNO Q이며 HC-020K 상승 에지 입력은 왼쪽 D2·오른쪽 D7, 모터는 왼쪽 D5/D3·오른쪽 D6/D9입니다.
 - 최종 스케치는 왼쪽 극성 `1`, 오른쪽 `-1`, 전진·회전·미세 회전 PWM `150`, `KP=5.0`, 중복 에지 제외 간격 `2000us`를 사용합니다. 다른 하드웨어는 극성과 구동 출력을 다시 확인합니다.
@@ -13,10 +13,10 @@
 
 ## 웹캠·핫스팟 실행
 
-PC와 보드를 같은 핫스팟에 연결합니다. 첫 번째 PowerShell은 저장소 루트에서 웹캠 1번 서버를 실행합니다.
+PC와 보드를 같은 핫스팟에 연결합니다. 첫 번째 PowerShell에서 시연 설정인 웹캠 1번, `DICT_4X4_50` 마커 ID 6, 전방 보정 90°로 서버를 실행합니다.
 
 ```powershell
-.\.venv\Scripts\python.exe -B -X utf8 -m scripts.http_map_server --port 8001 --camera-index 1 --marker-layout assets/maps/parking_map_real_markers.json
+.\.venv\Scripts\python.exe -B -X utf8 -m scripts.http_map_server --port 8001 --camera-index 1 --marker-layout assets/maps/parking_map_real_markers.json --rover-marker-id 6 --marker-front-offset-deg 90
 ```
 
 App Lab에서 최종 ZIP을 Import하고 Run합니다. [웹](http://localhost:8001)에서 카메라 시작 → 현재 렌즈 위치·마커 높이 입력 → 빈 지도 생성·cm 보정 검증 → 주차칸 경계 저장 → 감시 모드 → 빈칸 선택 → 테스트 시작을 진행합니다. 다른 세션이나 사진의 보정은 재사용하지 않습니다.
